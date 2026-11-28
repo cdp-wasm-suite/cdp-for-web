@@ -15,10 +15,19 @@ export default [
     args: ['fracture', '1', '$IN', '$OUT', '$DATA', { p: 'chns' }, { p: 'strms' },
       { p: 'pulse' }, { p: 'edpth' }, { p: 'stkint' }, { p: 'disp', flag: '-d' }, { p: 'prnd', flag: '-p' }, '-S1'],
     data: fractureData,
+    // Below 70 ms even the 0.05 s pulse floor can outrun the scatter-safe
+    // ceiling (0.75 × dur) and the output comes back empty.
+    minSrcDur: 0.07,
     params: [
       { name: 'chns', label: 'Out channels', min: 2, max: 8, default: 2, step: 1, help: 'Number of output channels the fragments are dispersed across.' },
       { name: 'strms', label: 'Streams', min: 4, max: 32, default: 8, step: 1, help: 'Number of spatial positions the fragments are dealt out to.' },
-      { name: 'pulse', label: 'Pulse gap (s)', min: 0.05, max: 4, default: 0.3, step: 0.05, help: 'Average time between one set of fragments and the next, in seconds.' },
+      // A first pulse that ends past the file writes nothing (exit 0, empty WAV):
+      // with no jitter or scatter the limit is pulse < dur, and with the pinned
+      // seed full scatter pulls it down to ~0.77 × dur. 0.75 × dur clears every
+      // jitter/scatter combination.
+      { name: 'pulse', label: 'Pulse gap (s)', min: 0.05, max: 4, default: 0.3, step: 0.05,
+        srcMax: (s) => Math.min(4, Math.max(0.05, 0.75 * s.dur)),
+        help: 'Average time between one set of fragments and the next, in seconds. Must be well inside the source’s length.' },
       { name: 'edpth', label: 'Envelope depth', min: 0, max: 2, default: 1, step: 0.05, help: 'How deeply the envelope cuts each fragment (0 = no shaping, 1 = down to silence). Above 1, transposed copies stack onto each fragment.' },
       { name: 'stkint', label: 'Stack interval (st)', min: 0, max: 12, default: 0, step: 1, help: 'Transposition between stacked copies, in semitones (only active when depth exceeds 1). 0 is read as an octave.' },
       { name: 'disp', label: 'Stream scatter', min: 0, max: 1, default: 0.5, step: 0.05, help: 'Time-scatter of the fragments between streams (0–1). 0 fires every stream in sync at each pulse; higher smears them around it.' },

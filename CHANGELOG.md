@@ -5,6 +5,124 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-28
+
+### Changed
+- **The engine is now cdp-wasm 0.8.0** (from 0.6.0). It adds the configurable
+  pvoc analysis settings behind the new Spectral analysis menu and the
+  `synfilt` generators, and fixes `grainex extend` hanging on a single-grain
+  region and several catalog ranges that let in-range values write empty
+  output. See the engine release notes for 0.7.0 and 0.8.0.
+
+### Added
+- **Options ▸ Spectral analysis: the PVOC analysis settings are now adjustable.**
+  Every analysis in a patch used to be made at CDP's defaults — 1024 analysis
+  points, overlap 3 — with no way to trade frequency resolution against time
+  resolution for the material in hand. The new submenu sets the number of
+  analysis points (64 to 8192) and the window overlap (1 to 4). It is one setting
+  for the whole patch, used by every PVOC Analyse node (which shows it), the
+  Raw process node's `$ANA`/`$ANA2` files and the internal analysis of the
+  pitch tools, so two spectral inputs to a morph or vocode always match. It is
+  saved in `.cdp` files and share links and is part of undo; patches without
+  it load at the defaults and render exactly as before. Agents can read it in
+  `get_patch` and change it with the new `set_spectral` WebMCP tool.
+
+- **A Source window is titled after the file it holds.** Loading a sound
+  changes the title from "Source" to the file's name, so a collapsed Source —
+  or one of several — says which sound it is. A name you give the window
+  yourself (right-click the title bar) still takes precedence and is the only
+  one saved as the window's name; a long file name is cut short in the title
+  with the full name in a tooltip.
+
+- **Full-screen envelope editor** (View ▸ Envelope editor…, or the **⤢** button
+  on any breakpoint graph): every envelope in the patch, listed down the side and
+  drawn over a waveform of your choosing. The time axis is real seconds of that
+  backdrop and each envelope is placed on it exactly as it renders — a normalised
+  curve stretched over the sound's duration, a seconds curve at its true times, a
+  beat curve through the project tempo — so a filter sweep can be drawn straight
+  onto the transient it should follow, instead of guessed at in a 120px box. One
+  envelope is active (bold, draggable, owning the value axis) with the rest ghosted
+  for reference; the same drag / double-click / right-click editing, axis toggles
+  and beat-grid snapping as the inline graph, plus zoom, pan, and playback with a
+  moving playhead. Edits are live — the node window behind it updates as you draw.
+  **⇩ Extract** lifts the backdrop sound's own amplitude contour into the active
+  envelope (CDP `envel extract`), in real seconds — so one sound's dynamics can
+  shape another's, or you can start from the material instead of a blank grid.
+  **♪ Pitch** does the same with the backdrop's pitch contour in Hz (CDP
+  `repitch getpitch`), stored as real values for a frequency-unit target.
+  **⤳ Warp** reshapes the active envelope in place with the transforms of CDP's
+  `envel replot` — normalise, reverse, invert, gate, ducked, exaggerate, limit
+  and more — so an extracted amplitude contour can be inverted or ducked into a
+  sidechain shape. They run natively in JS (`src/data/bpf-warp.js`, checked
+  mode-by-mode against `envel replot` by `npm test`'s bpf-warp suite), so they
+  work on real-valued envelopes too, pivoting through the parameter's range;
+  parameterised modes live-preview on the stage while their dialog is open.
+  **Play renders and auditions the processed Output** with the current envelopes
+  (re-rendering only when they've changed) — so tweaking an envelope and pressing
+  play hears the modified output, not just the raw input. The stage keeps showing
+  whichever backdrop you chose; pick an Output in the dropdown to see the result
+  too — the shown backdrop refreshes after each render. A **✏ Draw** tool draws the active
+  envelope freehand — drag across the stage to pencil the curve, replacing only
+  the swept time span; the stroke is smoothed and simplified so a fast or shaky
+  drag gives a clean curve rather than a spiky one.
+- **Adjustable value-axis views on the breakpoint editors** — display only, the
+  stored points never change. CDP frequency envelopes often occupy a sliver of a
+  huge parameter range (a 110–880 Hz harmonic series over a 20–20k cutoff),
+  which the fixed full-range linear view crushed into a near-flat line. The
+  full-screen editor gains **y lin / y LOG** (a logarithmic value axis — equal
+  space per octave, a piano-roll view for pitch data, with 1–2–5 tick labels)
+  and a **y full ▾** menu choosing what the axis spans: the parameter's full
+  range, a fit to the envelope's data, or a typed custom min–max. Each envelope
+  remembers its view while the patch is open. The inline graph gains the same
+  two as compact **fit** and **log** toggles.
+- **Hold Alt to draw.** In the full-screen editor an Alt-drag starting on empty
+  stage draws the active envelope freehand without toggling ✏ Draw mode —
+  sketch a section, release, and you're straight back to point-editing. Alt on
+  a handle keeps its existing meaning (drag without beat-grid snap). The stage
+  cursor becomes a pencil whenever a drag would draw — in ✏ Draw mode, and
+  while Alt is down.
+- **Marquee selection in the full-screen envelope editor.** Drag on empty stage
+  to rubber-band a group of the active envelope's points (Shift extends);
+  dragging any selected handle moves the whole group, clamped so it can't cross
+  unselected neighbours or leave the axis — and on a log axis a vertical drag
+  transposes the group rather than offsetting it. **Delete** removes the
+  selected points, **Escape** deselects before it closes.
+
+- **Two recipes for the new filtered-noise generators** (File ▸ Recipes ▸
+  Synthesis), built on CDP `synfilt`, which arrived with cdp-wasm 0.8.0 and is
+  under Generate as **Filtered noise (pitch line)** and **Filtered noise
+  (chord)**. **Whistled noise melody** plays a tune on filtered noise, with a Q
+  envelope that turns breath into a whistle. **Noise choir** is a four-voice
+  stereo chord progression into a reverb.
+
+### Fixed
+- **Switching a parameter's envelope off no longer throws the envelope away.**
+  The **∿** button toggles a parameter between its slider value and its
+  breakpoint envelope, but it reads as "close the editor" — and switching it
+  off deleted the curve, so opening it again showed a fresh flat two-point
+  envelope in place of the edits. The envelope is now kept while it is off
+  (saved with the patch, and never used for rendering) and comes back, table
+  and graph alike, when ∿ is switched on again. To discard an envelope for
+  good, use **Preset ▾ ▸ Clear envelope** in its editor.
+- **Envelopes on the filtered-noise generators now span the whole sound.** A
+  generator without a Duration setting was assumed to be 2 seconds long, so a
+  0–1 envelope on synfilt's Q, whose length comes from the last time in its
+  pitch line or chord data, was squeezed into the first 2 seconds. That length
+  is now read from the data, both when rendering and on the envelope's time
+  axis. The envelope editor also now follows a generator's Duration as it
+  changes, and redraws when it does, instead of keeping the length it had when
+  the window was opened. The full-screen envelope editor places a generator's
+  0–1 envelope over that same length, rather than over the rendered sound,
+  which for synfilt runs on past the data while the filters ring out.
+- **An agent setting a node's data no longer overwrites an open envelope.** The
+  `set_params` tool's `data` went into the window's first text box, and on a
+  generator with an envelope open that is the envelope's breakpoint table, not
+  the data box. It now always targets the data box.
+- **A long file name no longer runs out of the Source window.** The name under
+  the waveform was laid out on one unbreakable line, so a name without spaces
+  (underscores, a long timestamp) spilled past the window's edge. It now
+  breaks anywhere and stops at two lines, with the full name in a tooltip.
+
 ## [0.5.5] - 2026-11-28
 
 ### Changed

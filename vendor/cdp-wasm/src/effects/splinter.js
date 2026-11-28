@@ -8,7 +8,12 @@ export default [
     // mode 1: splinters lead into the source at the target time, changing pitch as they shrink.
     args: ['splinter', '1', '$IN', '$OUT', { p: 'target' }, { p: 'wcnt' }, { p: 'shrcnt' }, { p: 'ocnt' }, { p: 'p1' }, { p: 'p2' }],
     params: [
-      { name: 'target', label: 'Grab at (s)', min: 0.02, max: 10, default: 0.5, step: 0.05, help: 'Point in the source where the splinter fragment is taken and where the splinters arrive, in seconds. Must lie inside the sound.' },
+      // ap->hi = the infile duration, and wavesets must be found after the
+      // target — stay 20 ms short of the end.
+      { name: 'target', label: 'Grab at (s)', min: 0.02, max: 10, default: 0.5, step: 0.05,
+        srcMax: (s) => Math.max(0.02, s.dur - 0.02),
+        srcDefault: (s) => Math.min(0.5, s.dur / 2),
+        help: 'Point in the source where the splinter fragment is taken and where the splinters arrive, in seconds. Must lie inside the sound. There must be enough wave-cycles after this point to make up the fragment, so close to the end of the sound it can fail — move it earlier if so.' },
       { name: 'wcnt', label: 'Wavesets', min: 1, max: 30, default: 4, step: 1, help: 'How many wave-cycles at that point make up the repeated fragment. More gives a longer, more recognisable fragment.' },
       { name: 'shrcnt', label: 'Shrink steps', min: 2, max: 60, default: 12, step: 1, help: 'Number of repeats over which the fragment shrinks down to a tiny splinter.' },
       { name: 'ocnt', label: 'Extra splinters', min: 0, max: 30, default: 4, step: 1, help: 'How many fully-shrunken splinters sound beyond the shrinking phase.' },
@@ -23,7 +28,10 @@ export default [
     // mode 2: the source plays to the target time, then splinters emerge from it.
     args: ['splinter', '2', '$IN', '$OUT', { p: 'target' }, { p: 'wcnt' }, { p: 'shrcnt' }, { p: 'ocnt' }, { p: 'p1' }, { p: 'p2' }],
     params: [
-      { name: 'target', label: 'Shatter at (s)', min: 0.02, max: 10, default: 0.5, step: 0.05, help: 'Point in the source where it breaks into splinters, in seconds. Must lie inside the sound.' },
+      { name: 'target', label: 'Shatter at (s)', min: 0.02, max: 10, default: 0.5, step: 0.05,
+        srcMax: (s) => Math.max(0.02, s.dur - 0.02),
+        srcDefault: (s) => Math.min(0.5, s.dur / 2),
+        help: 'Point in the source where it breaks into splinters, in seconds. Must lie inside the sound. There must be enough wave-cycles after this point to make up the fragment, so close to the end of the sound it can fail — move it earlier if so.' },
       { name: 'wcnt', label: 'Wavesets', min: 1, max: 30, default: 4, step: 1, help: 'How many wave-cycles at that point make up the repeated fragment. More gives a longer, more recognisable fragment.' },
       { name: 'shrcnt', label: 'Shrink steps', min: 2, max: 60, default: 12, step: 1, help: 'Number of repeats over which the fragment shrinks down to a tiny splinter.' },
       { name: 'ocnt', label: 'Extra splinters', min: 0, max: 30, default: 4, step: 1, help: 'How many fully-shrunken splinters sound beyond the shrinking phase.' },

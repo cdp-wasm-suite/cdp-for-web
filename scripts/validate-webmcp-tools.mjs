@@ -10,7 +10,7 @@ const READ_TOOLS = new Set(['get_patch', 'describe_node', 'search_effects', 'des
 const EXPECTED_TOOLS = [
   'get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds',
   'load_patch', 'add_node', 'connect', 'disconnect', 'delete_node', 'set_params',
-  'get_faust', 'set_faust', 'set_source', 'render', 'undo', 'arrange',
+  'get_faust', 'set_faust', 'set_source', 'render', 'undo', 'set_spectral', 'arrange',
 ];
 assert.equal(TOOL_DEFS.length, EXPECTED_TOOLS.length, `expected ${EXPECTED_TOOLS.length} tools`);
 

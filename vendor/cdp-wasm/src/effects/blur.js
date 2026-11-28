@@ -1,12 +1,18 @@
 // Effect entries for CDP's `blur` program.
 // Entry shape and arg-token grammar: see the header comment in ../effects.js.
 
+import { windowsIn } from './helpers.js';
+
 export default [
   {
     id: 'blur.blur', label: 'Spectral blur', category: 'Spectral',
     program: 'blur', domain: 'spectral', mono: false,
     args: ['blur', '$IN', '$OUT', { p: 'windows' }],
-    params: [{ name: 'windows', label: 'Windows', min: 1, max: 100, default: 10, step: 1, help: 'How many successive analysis frames are averaged together. Higher smears the sound more, softening transients.' }],
+    // CDP caps the blur at the analysis file's window count (ap->hi = wlength);
+    // windowsIn (helpers.js) is that count for this pipeline's pvoc settings.
+    params: [{ name: 'windows', label: 'Windows', min: 1, max: 100, default: 10, step: 1,
+      srcMax: (s) => Math.min(100, Math.max(1, windowsIn(s))),
+      help: 'How many successive analysis frames are averaged together. Higher smears the sound more, softening transients.' }],
     blurb: 'Time-average the spectrum over N analysis windows.',
   },
   {
@@ -38,9 +44,15 @@ export default [
     id: 'blur.drunk', label: 'Drunk walk', category: 'Spectral',
     program: 'blur', domain: 'spectral', mono: false,
     parityExempt: 'random walk (rand)',
+    // The table limit is wlength/2, but on shorter analyses a reflected random
+    // step can cross both ends and CDP aborts. The default step is operationally
+    // safe with this pipeline from 125 ms upward.
+    minSrcDur: 0.125,
     args: ['drunk', '$IN', '$OUT', { p: 'range' }, '0', { p: 'dur' }],
     params: [
-      { name: 'range', label: 'Step range', min: 1, max: 50, default: 5, step: 1, help: 'Biggest jump the random walk can take between analysis frames. Higher wanders more wildly through the sound.' },
+      { name: 'range', label: 'Step range', min: 1, max: 50, default: 5, step: 1,
+        srcMax: (s) => Math.min(50, Math.max(1, Math.floor(windowsIn(s) / 2))),  // ap->hi = wlength/2
+        help: 'Biggest jump the random walk can take between analysis frames. Higher wanders more wildly through the sound.' },
       { name: 'dur', label: 'Duration (s)', min: 0.5, max: 8, default: 2, step: 0.5, help: 'Length of the output, in seconds.' },
     ],
     blurb: 'Read the spectrum by a random (drunken) walk over analysis windows.',
@@ -49,7 +61,11 @@ export default [
     id: 'blur.shuffle', label: 'Shuffle windows', category: 'Spectral',
     program: 'blur', domain: 'spectral', mono: false,
     args: ['shuffle', '$IN', '$OUT', 'abcd-aabbccdd', { p: 'grpsize' }],
-    params: [{ name: 'grpsize', label: 'Group size', min: 1, max: 20, default: 1, step: 1, help: 'How many analysis frames are treated as one unit before the shuffle pattern is applied. Larger groups repeat bigger chunks.' }],
+    // blur.c needs the file to hold one whole shuffled pattern: 4 domain units
+    // (abcd) of grpsize windows each, plus one.
+    params: [{ name: 'grpsize', label: 'Group size', min: 1, max: 20, default: 1, step: 1,
+      srcMax: (s) => Math.min(20, Math.max(1, Math.floor((windowsIn(s) - 1) / 4))),
+      help: 'How many analysis frames are treated as one unit before the shuffle pattern is applied. Larger groups repeat bigger chunks.' }],
     blurb: 'Shuffle the order of spectral analysis windows by a domain→image pattern.',
   },
   {
@@ -85,8 +101,12 @@ export default [
     args: ['weave', '$IN', '$OUT', '$DATA'],
     data: (v) => `${v.fwd}\n${v.fwd}\n-${v.back}\n`,
     params: [
-      { name: 'fwd', label: 'Forward step', min: 2, max: 20, default: 3, step: 1, help: 'How many analysis windows each forward hop advances.' },
-      { name: 'back', label: 'Back step', min: 0, max: 19, default: 2, step: 1, maxOf: (v) => 2 * Number(v.fwd) - 1, help: 'How many windows the periodic back-hop retreats. Keep below the forward step so the weave keeps moving ahead (a stuttering, woven read).' },
+      { name: 'fwd', label: 'Forward step', min: 2, max: 20, default: 3, step: 1,
+        srcMax: (s) => Math.min(20, Math.max(2, windowsIn(s) - 1)),  // weave values live in [-(wlength-2), wlength-1]
+        help: 'How many analysis windows each forward hop advances.' },
+      { name: 'back', label: 'Back step', min: 0, max: 19, default: 2, step: 1, maxOf: (v) => 2 * Number(v.fwd) - 1,
+        srcMax: (s) => Math.min(19, Math.max(0, windowsIn(s) - 2)),
+        help: 'How many windows the periodic back-hop retreats. Keep below the forward step so the weave keeps moving ahead (a stuttering, woven read).' },
     ],
     blurb: 'Read the spectrum by weaving forward and back through the analysis windows.',
   },

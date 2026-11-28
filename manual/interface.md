@@ -17,7 +17,8 @@ connections between offline processes - not realtime signals or messages.
   spectral** in the list.
 - You can also add from the **menus** at the top.
 - **Drag a window** by its title bar. **Right-click the title bar to rename** a
-  node.
+  node. A **Source** is titled after the file it
+  holds until you give it a name of your own.
 - **Pan** the desktop by scrolling (trackpad, scrollbars), by dragging the minimap,
   or with one finger on a touchscreen. **Zoom** with a trackpad pinch, a
   **two-finger pinch** on a touchscreen, or **Ctrl + scroll** — the view zooms
@@ -44,6 +45,11 @@ button to make it [vary over time](guide/breakpoints.md), and — on rate and ti
 parameters — a **♪** picker that snaps the value to a note division at the project
 tempo. **Right-click a slider** to type an exact value; the prompt shows the span
 it will accept.
+
+Clicking **∿** again switches the parameter back to its slider value. The
+envelope is not lost: it is kept with the patch while it is off, and the same
+curve returns the next time ∿ is switched on. To discard the envelope for good,
+choose **Preset ▾ ▸ Clear envelope** in its editor.
 
 That span is a **curated musical range**, not the limit of the underlying CDP
 program. Ranges here are sized to the part of a program that is worth having under
@@ -157,6 +163,97 @@ to hear an effect, route it to an Output and render.
 
 A transport button is greyed out until its node actually has audio to play.
 
+## The envelope editor
+
+Any parameter that can vary over time carries a **∿** toggle: switch it on and a
+small breakpoint graph appears in the node window. A separate **Breakpoint** node
+(Process ▸ Breakpoint envelope) does the same, cabled into a parameter's ● socket.
+Both are the same little widget — fine for a quick shape, cramped for anything
+precise, and drawn over a blank grid, so placing a point *against the sound it
+shapes* is guesswork.
+
+The **⤢** button on any envelope — and **View ▸ Envelope editor…** — opens the
+full-screen editor. It lists **every envelope in the patch** down the left,
+grouped by the window that owns them, and draws them over a **waveform of your
+choosing**:
+
+- **Backdrop** — the dropdown at the top left picks which sound in the patch the
+  envelopes are drawn over (any Source, Generator, Faust node, or rendered
+  Output). Choosing the sound is deliberately up to you: nothing is assumed about
+  which one reaches a given node.
+- **The time axis is real seconds** of that backdrop, and each envelope is placed
+  on it exactly as it will be at render time — a normalised (0–1) curve stretches
+  across the sound's whole duration, a seconds curve sits at its true times, a
+  beat curve maps through the project tempo. So where you draw a point is where it
+  lands.
+- **One envelope is active** — bold, with draggable handles, owning the labelled
+  value axis on the left. The rest are drawn faint for reference. Click a faint
+  curve, or its row in the list, to take it over; the **●/○** button hides or
+  shows an inactive one.
+- **Editing** matches the inline graph: drag a point, double-click empty space to
+  add one, double-click a point to remove it, right-click to type an exact
+  time/value. **Drag on empty stage to marquee-select** a group of points
+  (Shift extends the selection): selected handles fill solid, dragging any one
+  of them moves the whole group — time and value together, stopped cleanly at
+  unselected neighbours and the stage edges, and on a log axis a vertical drag
+  transposes rather than offsets. **Delete** removes the selected points
+  (endpoints stay), **Escape** deselects (and closes the editor when nothing is
+  selected), and a plain click on empty stage drops the selection. The **y**
+  and **x** buttons flip the active envelope between
+  normalised and real value units, and between 0–1 / seconds / tempo beats; in
+  beat mode points snap to the grid (hold **Alt** to drag freely).
+- **The value axis view is adjustable** — display only, the stored points never
+  change. **y lin / y LOG** switches the active envelope's axis to a logarithmic
+  scale: equal space per octave, a piano-roll view where a harmonic series reads
+  as the musical shape it is instead of bunching at the bottom. The **y full ▾**
+  menu picks what the axis spans: the parameter's **full range**, a **fit to the
+  data** (so a curve using a sliver of a huge range fills the stage), or a
+  **custom** min–max you type. Each envelope remembers its view while the patch
+  is open. The inline graph has the same two toggles, as **fit** and **log**.
+- **✏ Draw** switches to a freehand pencil: drag across the stage to draw the
+  active envelope directly, following the pointer. The stroke is lightly smoothed
+  and simplified as you release, so a fast or shaky drag gives a clean curve
+  rather than a spiky one. It replaces only the points in the time span you
+  sweep, so you can redraw a section without disturbing the rest. Zoom and pan
+  still work (wheel / space-drag / two fingers). Click **✏ Draw** again for
+  point-editing — or skip the mode entirely and **hold Alt to draw** mid-edit
+  (starting away from a handle; Alt *on* a handle still means drag without
+  beat-grid snap). The cursor becomes a pencil whenever a drag would draw.
+- **▶ Play renders and auditions the Output.** Pressing it (or the spacebar, or
+  the app's bottom transport bar) renders the patch with the current envelopes
+  and plays the result — a tweak-then-play loop hears the modified output while
+  the stage keeps showing whichever waveform you chose to draw against. It only
+  re-renders when something has changed, so replaying is instant. To *see* the
+  result too, pick the Output in the backdrop dropdown: the render refreshes
+  every node's held audio, and the shown backdrop updates with it.
+- **Wheel** zooms under the cursor, **space-drag** pans, **⤢ Fit** resets.
+- **⇩ Extract** lifts the backdrop's own **amplitude contour** into the active
+  envelope (CDP's `envel extract`): the curve snaps onto the waveform it came
+  from, in real seconds, ready to edit. A prompt sets the scanning **window**
+  (smaller tracks fast transients, larger smooths) and how much to **thin** the
+  points. The result is a normalised 0–1 shape, so it drives any parameter — a
+  natural way to make one sound's dynamics shape another's.
+- **♪ Pitch** lifts the backdrop's **pitch contour** in **Hz** (CDP's `repitch
+  getpitch`), stored as real values — so it's meant for a frequency-unit target
+  (a filter cutoff, a transpose) where Hz is the parameter's own unit. Material
+  that isn't pitched (noise, percussion) tracks little or nothing, and the editor
+  says so rather than drawing a bogus line.
+- **⤳ Warp** transforms the **active** envelope's shape in place — no backdrop
+  needed. The transforms follow CDP's `envel replot` mode for mode, but run
+  natively and instantly, on any envelope: parameters read as fractions of the
+  target's range, so **Normalise** sweeps a curve up to the range's top and
+  **Invert** mirrors within it, whether the values are 0–1 or 110–880 Hz.
+  Parameter-free modes (**Normalise**, **Reverse**, **Ceiling**) apply on
+  click; the rest (**Invert**, **Gate**, **Ducked**, **Exaggerate**,
+  **Limit**, …) open a small dialog and **preview live on the stage** as you
+  type — Apply keeps the result, Cancel puts the original back. The natural
+  pairing is Extract-then-Warp: pull a sound's amplitude contour, then
+  **Invert** or **Ducked** it so one sound's loudness *lowers* a parameter —
+  sidechain-style ducking — or **Gate** it for a chopped shape.
+
+Edits are live — the node window behind the editor updates as you draw, and the
+patch is marked for re-render just as an inline edit would be.
+
 ## The Output node, rendering, and the "stale" grey-out
 
 An **Output** node is where a chain is rendered to a finished sound. It has:
@@ -174,6 +271,10 @@ render is now **out of date**, so the Output window **shades itself grey** and a
 (it plays the last render) but the grey is your cue that what you'd hear no
 longer matches the patch. Press **Run** (or **Space**) to bring it up to date.
 Turn on **Options ▸ Auto Render** to re-render automatically as you work.
+
+**Options ▸ Spectral analysis** chooses how every PVOC analysis in the patch is
+made — the number of analysis points and the window overlap. It is saved with
+the patch; see [PVOC/Spectral](guide/spectral-pvoc.md#analysis-settings-points-and-overlap).
 
 ## Dragging sounds out — the ⠿ handle
 

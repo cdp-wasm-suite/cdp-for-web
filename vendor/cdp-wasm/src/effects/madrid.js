@@ -9,7 +9,13 @@ export default [
     args: ['madrid', '1', '$IN', '$OUT', { p: 'dur' }, { p: 'chans' }, { p: 'strmcnt' },
       { p: 'delfact' }, { p: 'step' }, { p: 'rand' }, '-s1', '-e'],
     params: [
-      { name: 'dur', label: 'Duration (s)', min: 1, max: 20, default: 6, step: 0.5, help: 'Length of the generated output, in seconds.' },
+      // madrid.c drops every event whose end passes `dur` — an output no longer
+      // than the source holds no events at all and renders as silence.
+      { name: 'dur', label: 'Duration (s)', min: 1, max: 20, default: 6, step: 0.5,
+        srcMin: (s) => s.dur + 0.01,
+        srcMax: (s) => Math.min(32767, Math.max(20, s.dur * 4)),
+        srcDefault: (s) => Math.max(6, s.dur * 2),
+        help: 'Length of the generated output, in seconds. Must be longer than the source.' },
       { name: 'chans', label: 'Out channels', min: 2, max: 8, default: 2, step: 1, help: 'Number of output channels the repetition streams are placed across.' },
       { name: 'strmcnt', label: 'Streams', min: 2, max: 8, default: 4, step: 1, help: 'Number of spatially distinct repetition streams (the program requires at least 2).' },
       { name: 'delfact', label: 'Deletions', min: 0, max: 1, default: 0.4, step: 0.05, help: 'Proportion of repeats randomly deleted from the streams — the key rhythm-making control.' },

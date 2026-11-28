@@ -336,20 +336,24 @@ export function qrPanel(tooLongNote = 'too long for a QR code') {
 
 // A modal with several labelled inputs. fields: [{name,label,value?,placeholder?}].
 // Resolves to { name: trimmedValue } on OK/Enter, or null on Cancel/Escape.
-export function gemFields(message, fields, { ok = 'OK' } = {}) {
+// opts.onInput, when given, fires with the current {name: value} map on every
+// edit — for callers that live-preview the values before OK commits them.
+export function gemFields(message, fields, { ok = 'OK', onInput = null } = {}) {
   return new Promise((resolve) => {
     const card = el('div', { class: 'gem-dialog' });
     card.setAttribute('popover', 'manual');
     const msg = el('div', { class: 'gem-dialog-msg', html: message });
     const inputs = {};
+    const values = () => Object.fromEntries(fields.map((f) => [f.name, inputs[f.name].value.trim()]));
     const rows = fields.map((f) => {
       const input = el('input', { type: 'text', value: f.value ?? '', placeholder: f.placeholder || '', style: 'width:9rem' });
       inputs[f.name] = input;
+      if (onInput) input.addEventListener('input', () => onInput(values()));
       return el('div', { style: 'display:flex;gap:.5rem;align-items:center;margin-top:8px' }, el('label', { textContent: f.label, style: 'min-width:4rem' }), input);
     });
     const btns = el('div', { class: 'gem-dialog-btns' });
     const done = (v) => { detachEsc(); card.hidePopover(); card.remove(); resolve(v); };
-    const submit = () => done(Object.fromEntries(fields.map((f) => [f.name, inputs[f.name].value.trim()])));
+    const submit = () => done(values());
     const cancel = el('button', { type: 'button', class: 'secondary', textContent: 'Cancel' });
     const okBtn = el('button', { type: 'button', class: 'ok', textContent: ok });
     cancel.onclick = () => done(null); okBtn.onclick = submit;
@@ -505,9 +509,13 @@ export function openMenuAt(x, y, builder) {
 // A "Preset ▾" button that opens a dropdown of named shapes; picking one runs
 // onPick(shapeKey). `shapes` is [[label, shapeKey], ...]. Collapses a row of
 // preset buttons into a single menu.
-export function presetMenu(shapes, onPick, label = 'Preset') {
+// `extra` appends further menu items (dropdown item shape) after a separator.
+export function presetMenu(shapes, onPick, label = 'Preset', extra = []) {
   const btn = el('button', { type: 'button', class: 'secondary', textContent: label + ' ▾' });
-  dropdown(btn, () => shapes.map(([t, shape]) => ({ label: t, action: () => onPick(shape) })));
+  dropdown(btn, () => [
+    ...shapes.map(([t, shape]) => ({ label: t, action: () => onPick(shape) })),
+    ...(extra.length ? [{ sep: true }, ...extra] : []),
+  ]);
   return btn;
 }
 
@@ -789,9 +797,18 @@ export async function saveWavFile(bytes, name = 'cdp-output.wav') {
 //   opts.range : {min,max} | (() => {min,max}) | null   value range for the real
 //          value axis (null = auto-fit). A function is re-read on every use, for
 //          a target whose range can change under the editor (an unlocked node).
-//   opts.dur   : number            time-axis extent (seconds) for the absolute time axis
+//   opts.dur   : number | (() => number)   time-axis extent (seconds) for the absolute
+//          time axis. A function is re-read on every use, for a host whose length
+//          can change under the editor (a generator's Duration, or a data line's last time).
 //   opts.get()/set(env)/onChange() : envelope accessors
-export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange = () => {} }) {
+//   opts.onClear : () => void | null   when given, adds a "Clear envelope" item
+//          to the Preset menu — for hosts where the envelope is optional (a
+//          parameter row) rather than the whole point of the window (a Breakpoint node).
+//   opts.fullScreen : () => void | null   when given, a ⤢ button opens this
+//          envelope in the full-screen editor (bpf-editor.js), where it can be
+//          drawn over a waveform. The patcher supplies it; call sites that don't
+//          get the button and are otherwise unchanged.
+export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange = () => {}, onClear = null, fullScreen = null }) {
   const rng = typeof range === 'function' ? range : () => range;
   const span = () => { const r = rng(); return r ? ((r.max - r.min) || 1) : 1; };
   const env = () => get() || { vnorm: true, tnorm: true, text: '' };
@@ -804,13 +821,20 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
   // Preserve both axis flags across edits; only the text changes.
   const put = (text) => { const f = axisFlags(env()); set({ vnorm: f.vnorm, tnorm: f.tnorm, tunit: f.tunit, text }); };
   // Absolute time-axis extent in the current time unit (beats vs seconds).
-  const timeExtent = () => (timeState() === 'beat' ? secToBeats(dur || 1) : (dur || 1));
+  const D = () => (typeof dur === 'function' ? dur() : dur) || 1;
+  const timeExtent = () => (timeState() === 'beat' ? secToBeats(D()) : D());
   // Per-axis conversion: value pivots through real units, time through seconds.
   const vToReal = (st, y) => { const r = rng(); return st === 'real' ? y : (r ? r.min + y * span() : y); };
   const vFromReal = (st, v) => { const r = rng(); return st === 'real' ? v : (r ? clamp((v - r.min) / span(), 0, 1) : clamp(v, 0, 1)); };
-  const tToSec = (st, x) => (st === 'norm' ? x * (dur || 1) : st === 'beat' ? beatsToSec(x) : x);
-  const tFromSec = (st, s) => (st === 'norm' ? clamp(dur ? s / dur : 0, 0, 1) : st === 'beat' ? secToBeats(s) : s);
+  const tToSec = (st, x) => (st === 'norm' ? x * D() : st === 'beat' ? beatsToSec(x) : x);
+  const tFromSec = (st, s) => (st === 'norm' ? clamp(s / D(), 0, 1) : st === 'beat' ? secToBeats(s) : s);
   let gridBeats = 0.25;   // beat-grid subdivision (1/16 note); 0 = off
+  // Y-axis VIEW state (display only — never written into the envelope): fit the
+  // axis to the data, and/or draw it on a log scale. A CDP frequency envelope
+  // often occupies a sliver of a huge parameter range (a 110–880Hz harmonic
+  // series over a 20–20k cutoff), which the default full-range linear view
+  // crushes into a near-flat line.
+  let yLog = false, yFit = false;
 
   // Axis bounds for the current mode: normalised 0..1; absolute uses the range
   // (or auto-fits the data when there is none, e.g. the separate window).
@@ -830,7 +854,28 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
       v0 = Math.min(0, ...vs); v1 = Math.max(1e-6, ...vs);
       if (v1 - v0 < 1e-6) { v0 -= 0.5; v1 += 0.5; }
     }
+    // Fit view: override with the data's own extent, padded so the extremes
+    // aren't glued to the frame (multiplicatively on a log axis, keeping a
+    // positive floor positive).
+    if (yFit && ps.length) {
+      const lo = Math.min(...ps.map((q) => q[1])), hi = Math.max(...ps.map((q) => q[1]));
+      if (yLog && lo > 0) { v0 = lo / 1.1; v1 = hi * 1.1; }
+      else { const pad = (hi - lo) * 0.05 || Math.abs(hi || 1) * 0.05; v0 = lo - pad; v1 = hi + pad; }
+    }
     return { t0: 0, t1, v0, v1 };
+  };
+  // Value ↔ axis-fraction mapping (frac 0 = bottom of the graph), through ln
+  // when the log view is on; a non-positive floor is clamped to a thousandth of
+  // the top so a 0-based range stays drawable.
+  const vFrac = (v, b) => {
+    if (!yLog) return clamp((v - b.v0) / ((b.v1 - b.v0) || 1), 0, 1);
+    const hi = b.v1 > 0 ? b.v1 : 1, lo = b.v0 > 0 ? Math.min(b.v0, hi / 1.001) : hi / 1000;
+    return clamp(Math.log(Math.max(v, lo * 1e-6) / lo) / (Math.log(hi / lo) || 1), 0, 1);
+  };
+  const vUnfrac = (f, b) => {
+    if (!yLog) return b.v0 + f * (b.v1 - b.v0);
+    const hi = b.v1 > 0 ? b.v1 : 1, lo = b.v0 > 0 ? Math.min(b.v0, hi / 1.001) : hi / 1000;
+    return lo * Math.exp(f * Math.log(hi / lo));
   };
 
   const graph = el('div', { class: 'brk-edit env-graph' });
@@ -870,7 +915,7 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
   function draw() {
     const ps = pts(); const b = bounds(ps);
     const X = (t) => clamp((t - b.t0) / ((b.t1 - b.t0) || 1), 0, 1) * 100;
-    const Y = (v) => (1 - clamp((v - b.v0) / ((b.v1 - b.v0) || 1), 0, 1)) * 100;
+    const Y = (v) => (1 - vFrac(v, b)) * 100;
     drawGrid(b, X);
     poly.setAttribute('points', ps.map(([t, v]) => `${X(t)},${Y(v)}`).join(' '));
     graph.querySelectorAll('.brk-handle').forEach((h) => h.remove());
@@ -888,7 +933,7 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
     const move = (ev) => {
       const r = graph.getBoundingClientRect();
       const fx = clamp((ev.clientX - r.left) / r.width, 0, 1), fy = 1 - clamp((ev.clientY - r.top) / r.height, 0, 1);
-      let t = b.t0 + fx * tspan; let v = b.v0 + fy * (b.v1 - b.v0);
+      let t = b.t0 + fx * tspan; let v = vUnfrac(fy, b);
       // Snap to the beat grid in beat mode (hold Alt to drag freely).
       if (timeState() === 'beat' && gridBeats > 0 && !ev.altKey) t = Math.round(t / gridBeats) * gridBeats;
       if (i === 0) t = b.t0; else if (i === ps.length - 1) t = b.t1;
@@ -902,7 +947,7 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
     if (e.target.closest('.brk-handle')) return;
     const ps = pts(); const b = bounds(ps); const r = graph.getBoundingClientRect();
     const t = b.t0 + clamp((e.clientX - r.left) / r.width, 0.001, 0.999) * (b.t1 - b.t0);
-    const v = b.v0 + (1 - clamp((e.clientY - r.top) / r.height, 0, 1)) * (b.v1 - b.v0);
+    const v = vUnfrac(1 - clamp((e.clientY - r.top) / r.height, 0, 1), b);
     let idx = ps.findIndex((q) => q[0] > t); if (idx < 0) idx = ps.length;
     ps.splice(idx, 0, [t, v]); writePts(ps);
   });
@@ -912,7 +957,7 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
     e.preventDefault();
     const ps = pts(); const b = bounds(ps); const r = graph.getBoundingClientRect();
     const ct = b.t0 + clamp((e.clientX - r.left) / r.width, 0, 1) * (b.t1 - b.t0);
-    const cv = b.v0 + (1 - clamp((e.clientY - r.top) / r.height, 0, 1)) * (b.v1 - b.v0);
+    const cv = vUnfrac(1 - clamp((e.clientY - r.top) / r.height, 0, 1), b);
     const tu = timeState() === 'norm' ? 'time 0–1' : timeState() === 'beat' ? 'time in beats' : 'time in s';
     const vr = rng();
     const vu = valState() === 'norm' ? 'value 0–1' : (vr ? `value ${vr.min}–${vr.max}` : 'real value');
@@ -922,9 +967,11 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
     if (!res) return;
     let t = Number(res.t), v = Number(res.v);
     if (!Number.isFinite(t) || !Number.isFinite(v)) return;
-    // Clamp each axis only where its bounds are fixed (normalised, or a param range).
+    // Clamp each axis only where its bounds are fixed (normalised, or a param
+    // range) — against the CONSTRAINT, not the current fit/log view.
     if (timeState() === 'norm' || vr) t = clamp(t, b.t0, b.t1);
-    if (valState() === 'norm' || vr) v = clamp(v, b.v0, b.v1);
+    if (valState() === 'norm') v = clamp(v, 0, 1);
+    else if (vr) v = clamp(v, vr.min, vr.max);
     const a = pts();
     let idx = a.findIndex((q) => q[0] > t); if (idx < 0) idx = a.length;
     a.splice(idx, 0, [t, v]); writePts(a);
@@ -941,6 +988,8 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
       const text = fmtPts(np);
       put(text); table.value = text; if (!graph.hidden) draw(); onChange();
     },
+    'Preset',
+    onClear ? [{ label: 'Clear envelope', action: onClear }] : [],
   );
   // Compact icon toggle (graph ⊞ / table ▤) — keeps the controls row narrow so the
   // beat-grid selector still fits when beat mode is on. Tooltip explains it.
@@ -994,6 +1043,16 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
     onChange();
   };
 
+  // Y-view toggles (display only): fit the axis to the data, and log scale.
+  // Neither changes the stored points — they change how the graph is drawn, for
+  // curves that use a sliver of a big range (frequency data, above all).
+  const fitBtn = el('button', { class: 'secondary env-icon', type: 'button', textContent: 'fit' });
+  fitBtn.setAttribute('data-tip', 'Fit the value axis to the envelope’s data (display only) — a curve in a sliver of a big range stops being a flat line');
+  fitBtn.onclick = () => { yFit = !yFit; fitBtn.classList.toggle('on', yFit); if (!tableMode) requestAnimationFrame(draw); };
+  const logBtn = el('button', { class: 'secondary env-icon', type: 'button', textContent: 'log' });
+  logBtn.setAttribute('data-tip', 'Logarithmic value axis (display only) — equal space per octave, a piano-roll view for frequency envelopes');
+  logBtn.onclick = () => { yLog = !yLog; logBtn.classList.toggle('on', yLog); if (!tableMode) requestAnimationFrame(draw); };
+
   const editBtn = textEditButton({
     title: 'Breakpoint table',
     get: () => table.value,
@@ -1010,7 +1069,7 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
       if (!ps.length) return;
       const b = bounds(ps), pad = 5 * dpr;
       const X = (t) => pad + clamp((t - b.t0) / ((b.t1 - b.t0) || 1), 0, 1) * (w - 2 * pad);
-      const Y = (v) => pad + (1 - clamp((v - b.v0) / ((b.v1 - b.v0) || 1), 0, 1)) * (h - 2 * pad);
+      const Y = (v) => pad + (1 - vFrac(v, b)) * (h - 2 * pad);
       ctx.strokeStyle = ink; ctx.lineWidth = 2 * dpr; ctx.lineJoin = 'round';
       ctx.beginPath();
       ps.forEach(([t, v], i) => (i ? ctx.lineTo(X(t), Y(v)) : ctx.moveTo(X(t), Y(v))));
@@ -1022,7 +1081,14 @@ export function makeEnvelopeEditor({ range = null, dur = 1, get, set, onChange =
     className: 'secondary env-icon',
     tip: 'Edit the breakpoint table in the code editor',
   });
-  const controls = el('div', { class: 'env-controls' }, presetBtn, viewBtn, editBtn, yBtn, xBtn, gridSel);
+  // ⤢ opens this envelope full-screen over a waveform — the answer to drawing
+  // anything precise in a box this size.
+  const popBtn = fullScreen
+    ? el('button', { class: 'secondary env-icon', type: 'button', textContent: '⤢',
+        title: 'Open in the full-screen envelope editor — draw over a waveform' })
+    : null;
+  if (popBtn) popBtn.onclick = () => fullScreen();
+  const controls = el('div', { class: 'env-controls' }, presetBtn, viewBtn, editBtn, popBtn, yBtn, fitBtn, logBtn, xBtn, gridSel);
   gridTrigger = gemSelect(gridSel).trigger;   // inserts the skinned button after gridSel in controls
   gridTrigger.setAttribute('data-tip', 'Beat-grid subdivision (beat mode) — drag snaps to it, hold Alt to drag freely');
   const root = el('div', {}, controls, graph, table);
@@ -1065,11 +1131,14 @@ export function fitParamGrid(grid) {
 
 // ---- one parameter row: slider (+value) with a ∿ breakpoint-envelope editor.
 // state = { values:{name:val}, envs:{name:{norm,text}} } belongs to ONE node.
-// opts.canEnv: whether this param accepts an envelope; opts.dur: seconds for presets;
+// opts.canEnv: whether this param accepts an envelope; opts.dur: seconds (or a getter)
+// for the envelope's time axis;
 // opts.onChange: called after any value/envelope edit; opts.unlocked: a getter for
-// the owning node's "unlock ranges" flag. Returns { row, paramPort? }.
+// the owning node's "unlock ranges" flag; opts.fullScreen(paramName): opens this
+// row's envelope in the full-screen editor (adds the ⤢ button when supplied).
+// Returns { row, paramPort? }.
 export function paramRow(state, p, opts = {}) {
-  const { canEnv = false, dur = 1, onChange = () => {}, unlocked = () => false } = opts;
+  const { canEnv = false, dur = 1, onChange = () => {}, unlocked = () => false, fullScreen = null } = opts;
   if (state.values[p.name] == null) state.values[p.name] = p.default;
   // Some parameters are only valid relative to a sibling (a spatialisation
   // centre must name one of the output channels). paramRange() intersects the
@@ -1203,9 +1272,8 @@ export function paramRow(state, p, opts = {}) {
     toggle.setAttribute('data-tip', 'Constant only — CDP does not accept a breakpoint envelope for this parameter');
     head.append(label, range, out, noteSlot, toggle);
     row.append(head);
-    return { row, setDriven: () => {}, refreshRange };
+    return { row, setDriven: () => {}, refreshRange, refreshEnv: () => {} };
   }
-  toggle.setAttribute('data-tip', 'Automate this parameter with a breakpoint envelope');
   const env = el('div', { class: 'prow-env', hidden: true });
   // The span a normalised envelope resolves against — the row's bounds without
   // the unlocked slider's stretch-to-current-value, which is a slider affordance
@@ -1217,15 +1285,40 @@ export function paramRow(state, p, opts = {}) {
     get: () => state.envs[p.name],
     set: (e) => { state.envs[p.name] = e; },
     onChange,
+    // Discard the envelope outright — nothing parked — and go back to the
+    // slider. The counterpart to ∿, which only switches it off and keeps it.
+    onClear: () => {
+      delete state.envs[p.name];
+      if (state.envsOff) delete state.envsOff[p.name];
+      env.hidden = true; range.disabled = false; toggle.classList.add('secondary');
+      syncTip();
+      onChange();
+    },
+    fullScreen: fullScreen ? () => fullScreen(p.name) : null,
   });
   env.append(editor.el);
+  // ∿ switches the parameter between its constant (the slider) and its envelope.
+  // Switching the envelope off must not throw the curve away — that reads as
+  // "close the editor" and people come back to it — so it is parked in
+  // state.envsOff (saved with the patch, never read by the runner) and restored
+  // when the envelope is switched on again. Only a parameter with nothing
+  // parked starts from a fresh flat envelope at the slider's value.
+  const syncTip = () => toggle.setAttribute('data-tip', isEnv()
+    ? 'Envelope on — click to go back to the constant value (the envelope is kept for next time)'
+    : state.envsOff?.[p.name] ? 'Bring back this parameter’s breakpoint envelope'
+      : 'Automate this parameter with a breakpoint envelope');
   toggle.onclick = () => {
-    if (isEnv()) { delete state.envs[p.name]; env.hidden = true; range.disabled = false; toggle.classList.add('secondary'); }
-    else {
-      state.envs[p.name] = flatEnvelope({ ...p, ...envRange() }, +range.value);
+    if (isEnv()) {
+      (state.envsOff ||= {})[p.name] = state.envs[p.name];
+      delete state.envs[p.name]; env.hidden = true; range.disabled = false; toggle.classList.add('secondary');
+    } else {
+      const parked = state.envsOff?.[p.name];
+      state.envs[p.name] = parked || flatEnvelope({ ...p, ...envRange() }, +range.value);
+      if (parked) delete state.envsOff[p.name];
       env.hidden = false; range.disabled = true; toggle.classList.remove('secondary');
       requestAnimationFrame(editor.refresh);
     }
+    syncTip();
     onChange();
   };
   // Cable into this param's port disables/hides the inline editor (run from the
@@ -1243,9 +1336,12 @@ export function paramRow(state, p, opts = {}) {
     env.hidden = false; range.disabled = true; toggle.classList.remove('secondary');
     requestAnimationFrame(editor.refresh);
   }
+  syncTip();
   head.append(label, range, out, noteSlot, toggle);
   row.append(head, env);
-  return { row, setDriven, refreshRange };
+  // refreshEnv lets an outside editor (the full-screen one) push its edits back
+  // into this row's graph, so a node window left open behind it stays truthful.
+  return { row, setDriven, refreshRange, refreshEnv: () => { if (!env.hidden) editor.refresh(); } };
 }
 
 // ---- partials editor: additive-synth spectrum with timbre frames ------------
@@ -1327,7 +1423,7 @@ export function makePartialsEditor({ get, set, label = '', onChange = () => {}, 
   const addF = el('button', { type: 'button', textContent: '＋ frame', title: 'Add a timbre frame' });
   const delF = el('button', { type: 'button', textContent: '－ frame', title: 'Delete the selected frame' });
   const textBtn = el('button', { type: 'button', class: 'secondary', textContent: '⌨', title: 'Edit as a partials list' });
-  const ta = el('textarea', { rows: 3, spellcheck: false, hidden: true, placeholder: 'time pno level pno level …  (one line per frame)', style: 'width:100%;margin-top:4px;font-family:monospace' });
+  const ta = el('textarea', { class: 'node-data', rows: 3, spellcheck: false, hidden: true, placeholder: 'time pno level pno level …  (one line per frame)', style: 'width:100%;margin-top:4px;font-family:monospace' });
 
   // Every edit reserialises into the data string and the (hidden) list textarea.
   const commit = () => { const s = serialize(); set(s); ta.value = s; onChange(); };

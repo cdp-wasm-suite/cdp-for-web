@@ -40,7 +40,9 @@ function nodeLine(n) {
 function patchSummary() {
   const nodes = P().nodes();
   const edges = P().edges();
-  const lines = [`patch: ${nodes.length} nodes, ${edges.length} cables · ${P().bpm()} BPM`];
+  const pv = P().pvoc();
+  const spectral = pv.points === 1024 && pv.overlap === 3 ? '' : ` · spectral analysis ${pv.points} points, overlap ${pv.overlap}`;
+  const lines = [`patch: ${nodes.length} nodes, ${edges.length} cables · ${P().bpm()} BPM${spectral}`];
   const MAX = 20;
   for (const n of nodes.slice(0, MAX)) lines.push('  ' + nodeLine(n));
   if (nodes.length > MAX) lines.push(`  …and ${nodes.length - MAX} more nodes (describe_node for any id)`);
@@ -356,6 +358,22 @@ const EXEC = {
     if (redo) P().redo(); else P().undo();
     const h = P().hist();
     return text(`${redo ? 'redo' : 'undo'} — history ${h.i + 1}/${h.len}\n` + patchSummary());
+  },
+
+  async set_spectral({ points, overlap } = {}) {
+    if (points == null && overlap == null) throw new Error('give points and/or overlap');
+    const v = {};
+    if (points != null) v.points = points;
+    if (overlap != null) v.overlap = overlap;
+    const before = P().pvoc();
+    P().setPvoc(v);
+    const now = P().pvoc();
+    // setPvoc reports a rejected value in the app log and leaves the setting alone.
+    if ((v.points != null && now.points !== v.points) || (v.overlap != null && now.overlap !== v.overlap)) {
+      throw new Error('points must be a power of two from 2 to 8192 and overlap a whole number from 1 to 4');
+    }
+    const same = before.points === now.points && before.overlap === now.overlap;
+    return text(`spectral analysis: ${now.points} points, overlap ${now.overlap}${same ? ' (unchanged)' : ' — results are stale; render to hear it'}`);
   },
 
   async arrange() {

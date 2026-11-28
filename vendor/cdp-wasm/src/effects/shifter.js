@@ -16,7 +16,9 @@ export default [
       { name: 'cycle1', label: 'Cycle 1 (beats)', min: 2, max: 16, default: 3, step: 1, help: 'Beats in the first repeating cycle. Different lengths make the layers drift in and out of phase.' },
       { name: 'cycle2', label: 'Cycle 2 (beats)', min: 2, max: 16, default: 4, step: 1, help: 'Beats in the second repeating cycle.' },
       { name: 'cycle3', label: 'Cycle 3 (beats)', min: 2, max: 16, default: 5, step: 1, help: 'Beats in the third repeating cycle.' },
-      { name: 'cycdur', label: 'Cycle time (s)', min: 0.5, max: 8, default: 2, step: 0.1, help: 'How long one complete cycle lasts, in seconds. Shorter is faster and busier.' },
+      { name: 'cycdur', label: 'Cycle time (s)', min: 0.5, max: 8, default: 2, step: 0.1,
+        maxOf: (v) => Number(v.dur),                      // shifter.c rejects a cycle longer than the output
+        help: 'How long one complete cycle lasts, in seconds. Shorter is faster and busier.' },
       { name: 'dur', label: 'Length (s)', min: 1, max: 30, default: 8, step: 0.5, help: 'How long the generated texture runs, in seconds.' },
       { name: 'ochans', label: 'Out channels', min: 1, max: 8, default: 2, step: 1, help: 'Number of output channels the cycles are laid out across.' },
       { name: 'subdiv', label: 'Subdivision', min: 4, max: 12, default: 6, step: 2, help: 'How finely each beat can be divided. Must divide neatly into halves and thirds (4, 6, 8, 10 or 12).' },

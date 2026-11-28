@@ -18,14 +18,15 @@ import { SCALES, freqToFrac, fracToFreq } from './freqscale.js';
 import { samplesForViewport } from './peaks.js';
 import { createRenderer } from './gpu/renderer.js';
 import { themeColors } from '../ui/themes.js';
+import { setActiveView, activeView } from './active-view.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // The editor is a single full-screen overlay, so at most one is ever open. The
 // app's bottom transport bar stays visible over it and needs to drive *this*
-// audio rather than the patch's Output, so the live instance is published here.
-let current = null;
-export const activeWaveformEditor = () => current;
+// audio rather than the patch's Output, so the live instance is published to the
+// shared active-view slot (which the envelope editor also uses).
+export const activeWaveformEditor = () => activeView();
 
 export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = null, onPromote = null, onCrop = null, player = null }) {
   // ---- decode + build the AudioBuffer BEFORE any transfer -------------------
@@ -1031,7 +1032,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     worker.terminate();
     if (lastBitmap) { lastBitmap.close(); lastBitmap = null; }
     if (gpu) gpu.dispose();
-    if (current === api) current = null;
+    setActiveView(null, api);
     root.remove();
   }
   closeBtn.addEventListener('click', close);
@@ -1058,6 +1059,6 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
         : (gpu ? gpu.hasAudio : !!lastBitmap)),
     },
   };
-  current = api;
+  setActiveView(api);
   return api;
 }

@@ -15,9 +15,19 @@ export default [
       const res = await cdp.run('packet', args, { inputs: { '/in.wav': mono }, outputs: ['/out0.wav'] });
       return requireOutput(res, res.outputs['/out0.wav'], 'packet');
     },
+    // packet.c: the time must lie inside the file, the packet length at most
+    // half of it — and its engine floor is 2 ms (the old curated min of 1 was
+    // always rejected).
+    minSrcDur: 0.004,
     params: [
-      { name: 'time', label: 'Packet at (s)', min: 0, max: 60, default: 0.2, step: 0.01, help: 'Time in the source where the packet is created, in seconds.' },
-      { name: 'dur', label: 'Packet (ms)', min: 1, max: 200, default: 80, step: 1, help: 'Duration of the packet, in milliseconds (less than half the source length).' },
+      { name: 'time', label: 'Packet at (s)', min: 0, max: 60, default: 0.2, step: 0.01,
+        srcMax: (s) => s.dur,
+        srcDefault: (s) => Math.min(0.2, s.dur / 2),
+        help: 'Time in the source where the packet is created, in seconds. Must lie within the file.' },
+      { name: 'dur', label: 'Packet (ms)', min: 2, max: 200, default: 80, step: 1,
+        hardMin: 2,
+        srcMax: (s) => Math.min(200, s.dur / 2 * 1000),   // ap->hi = half the source, in ms
+        help: 'Duration of the packet, in milliseconds (less than half the source length).' },
       { name: 'narrowing', label: 'Narrowing', min: 0, max: 1000, default: 1, step: 0.5, help: 'Sharpness of the packet envelope. Below 1 broadens it; high values narrow it (very high values can click).' },
       { name: 'centring', label: 'Peak centring', min: -1, max: 1, default: 0, step: 0.1, help: 'Where the envelope peak sits: 0 centre, -1 at the start, 1 at the end.' },
     ],

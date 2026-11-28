@@ -12,7 +12,8 @@ export { decodeWav, decodeAiff, decodeAudio, encodeWav, wavToAudioBuffer, audioB
 import { EFFECTS, programsFor } from './effects.js';
 import { GENERATORS } from './generators.js';
 
-export { EFFECTS, effectsByCategory, programsFor, buildArgs, paramRange, applyEffect, conformChannels, conformRate } from './effects.js';
+import { pvocSettings } from './effects/helpers.js';
+export { EFFECTS, effectsByCategory, programsFor, buildArgs, paramRange, paramDefaultFor, defaultsFor, applyEffect, conformChannels, conformRate, PVOC_DEFAULTS, pvocSettings, pvocHop, pvocAnalArgs } from './effects.js';
 export { GENERATORS, genById, applyGenerator } from './generators.js';
 export { ENVELOPE_PARAMS } from './breakpoints.js';
 export { extractEnvelope, warpBreakpoints, parseBreakpoints, formatBreakpoints, REPLOT_MODES } from './envelope.js';
@@ -39,6 +40,11 @@ export class CDP {
    *   (`false`) variant of the FFT-bearing modules. Default: auto-detect the
    *   engine's SIMD support; the `<program>.scalar.*` fallbacks keep the
    *   package working on engines without SIMD128 (e.g. old webviews).
+   * @param {{points?:number, overlap?:number}} [options.pvoc] Default pvoc
+   *   analysis settings for everything this engine analyses on your behalf
+   *   (spectral effects, `getPitch`, pitch-derived data): `points` is
+   *   `pvoc anal -c` (a power of two, 2–8192, default 1024), `overlap` is `-o`
+   *   (1–4, default 3). Also settable later as `cdp.pvoc`, and per call.
    */
   constructor(options = {}) {
     this._baseUrl = options.baseUrl
@@ -49,7 +55,16 @@ export class CDP {
     this._layoutP = null;          // resolves to 'dynamic' | 'static'
     this._core = null;             // dynamic layout: the shared cdp-core factory
     this._manifestP = null;        // cached parsed manifest.json
+    this.pvoc = options.pvoc;
   }
+
+  /**
+   * The pvoc analysis settings `{ points, overlap }` used whenever this engine
+   * analyses audio for a spectral process, unless a call supplies its own.
+   * Assign a (partial) settings object to change them; an invalid value throws.
+   */
+  get pvoc() { return this._pvoc; }
+  set pvoc(value) { this._pvoc = Object.freeze(pvocSettings(value)); }
 
   /**
    * Which module variant to load for `program`: `'.scalar'` when the program

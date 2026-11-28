@@ -27,7 +27,7 @@ export const TOOL_DEFS = [
   {
     name: 'get_patch',
     title: 'Get current patch',
-    description: 'Read the patch on the cdp-web canvas: name, tempo, every node with its parameter values, and the cables between them. Call this first to see what you and the user are looking at, and again after changes you did not make yourself. detail:\'full\' returns the raw cdp-web-patch JSON document (large) — only for saving or load_patch.',
+    description: 'Read the patch on the cdp-web canvas: name, tempo, spectral analysis settings, every node with its parameter values, and the cables between them. Call this first to see what you and the user are looking at, and again after changes you did not make yourself. detail:\'full\' returns the raw cdp-web-patch JSON document (large) — only for saving or load_patch.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -220,6 +220,18 @@ export const TOOL_DEFS = [
       type: 'object',
       properties: {
         redo: { type: 'boolean', description: 'Redo instead of undo (default false)' },
+      },
+    },
+  },
+  {
+    name: 'set_spectral',
+    title: 'Set spectral analysis',
+    description: "Set the patch's PVOC analysis settings — used by every PVOC Analyse node and every analysis a process makes internally, and saved with the patch. More points give finer frequency and coarser time resolution (good for low, dense or sustained sounds); fewer points, or a higher overlap, follow fast changes better. Marks every result stale. Omit a field to keep it; get_patch shows the current values when they are not the defaults (1024 points, overlap 3).",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        points: { type: 'number', description: 'Analysis points: a power of two from 2 to 8192 (default 1024). Channel width is sample rate / points.' },
+        overlap: { type: 'number', description: 'Window overlap factor, 1 to 4 (default 3). Higher = shorter windows, more of them.' },
       },
     },
   },

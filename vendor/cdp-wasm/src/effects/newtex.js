@@ -13,7 +13,9 @@ export default [
       { name: 'dur', label: 'Duration (s)', min: 0.5, max: 20, default: 4, step: 0.5, help: 'Length of the generated texture, in seconds.' },
       { name: 'chans', label: 'Out channels', min: 2, max: 8, default: 4, step: 1, help: 'Number of output channels the grains are spread across.' },
       { name: 'density', label: 'Simultaneous grains', min: 1, max: 8, default: 2, step: 1, help: 'How many copies of the source can sound at once. Higher makes a denser, busier texture.' },
-      { name: 'step', label: 'Change rate (s)', min: 0.02, max: 2, default: 0.2, step: 0.02, help: 'Average time between changes to which grains are sounding, in seconds. Smaller churns faster.' },
+      { name: 'step', label: 'Change rate (s)', min: 0.02, max: 2, default: 0.2, step: 0.02,
+        maxOf: (v) => Number(v.dur) / 2 - 0.001,          // newtex.c rejects step >= dur/2
+        help: 'Average time between changes to which grains are sounding, in seconds. Smaller churns faster.' },
     ],
     parityExempt: 'rand()',
     blurb: 'Scatter grains read as drunken walks through the source across a multichannel field.',

@@ -1,6 +1,8 @@
 // Effect entries for CDP's `morph` program.
 // Entry shape and arg-token grammar: see the header comment in ../effects.js.
 
+const commonDur = (s) => Math.min(s.dur, s.in2?.dur ?? s.dur);
+
 export default [
   // ==========================================================================
   // Phase C — two-input spectral effects (need a second source soundfile).
@@ -11,7 +13,12 @@ export default [
     program: 'morph', domain: 'spectral', inputs: 2,
     args: ['morph', '1', '$IN', '$IN2', '$OUT', '0', { p: 'dur' }, '0', { p: 'dur' }, { p: 'expa' }, { p: 'expf' }],
     params: [
-      { name: 'dur', label: 'Morph over (s)', min: 0.1, max: 4, default: 0.5, step: 0.1, help: 'How long the crossfade from the first sound into the second takes, in seconds.' },
+      // ap_morph.c rejects a morph end past the end of EITHER file.
+      { name: 'dur', label: 'Morph over (s)', min: 0.1, max: 4, default: 0.5, step: 0.1,
+        srcMin: (s) => Math.min(0.1, commonDur(s) / 2),
+        srcMax: (s) => commonDur(s),
+        srcDefault: (s) => Math.min(0.5, commonDur(s)),
+        help: 'How long the crossfade from the first sound into the second takes, in seconds. Must fit inside both sounds.' },
       { name: 'expa', label: 'Amp curve', min: 0.1, max: 4, default: 1, step: 0.1, help: 'Shape of the loudness crossfade. 1 is linear; below 1 favours the second sound early, above 1 holds the first longer.' },
       { name: 'expf', label: 'Freq curve', min: 0.1, max: 4, default: 1, step: 0.1, help: 'Shape of the frequency crossfade. 1 is linear; values either side bias when the pitch/spectrum changes over.' },
     ],

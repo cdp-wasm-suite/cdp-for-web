@@ -19,10 +19,19 @@ export default [
     params: [
       { name: 'cycle1', label: 'Repeats A', min: 1, max: 7, default: 2, step: 1, help: 'How many times the first cyclestream repeats the source before the streams resynchronise.' },
       { name: 'cycle2', label: 'Repeats B', min: 2, max: 8, default: 3, step: 1, help: 'Repeats in the second cyclestream. Must differ from stream A — equal values are bumped up by one.' },
-      { name: 'mincycdur', label: 'Fast cycle (s)', min: 0, max: 2, default: 0, step: 0.1, help: 'Time before the first repeat in the fastest stream, in seconds. 0 uses the source duration (streams overlap densely).' },
+      { name: 'mincycdur', label: 'Fast cycle (s)', min: 0, max: 2, default: 0, step: 0.1,
+        srcMax: (s) => Math.min(2, s.dur * 32),           // ap->hi = duration·32
+        help: 'Time before the first repeat in the fastest stream, in seconds. 0 uses the source duration (streams overlap densely).' },
       { name: 'chans', label: 'Out channels', min: 1, max: 8, default: 2, step: 1, help: 'Number of output channels the cyclestreams are placed across.' },
       { name: 'outdur', label: 'Duration (s)', min: 0, max: 12, default: 0, step: 0.5, help: 'Requested output length, in seconds — always rounded up to whole resync cycles. 0 gives exactly one cycle (about the source length times the larger repeat count).' },
-      { name: 'echo', label: 'Echo (s)', min: 0, max: 1, default: 0, step: 0.05, help: 'Delay of a single echo of the whole output, in seconds. 0 for no echo.' },
+      // ceracu.c rejects an echo delay at or past the fastest repeat time —
+      // which is the source duration when mincycdur is 0.
+      { name: 'echo', label: 'Echo (s)', min: 0, max: 1, default: 0, step: 0.05,
+        srcMax: (s, v) => {
+          const cyc = Number(v.mincycdur) > 0 ? Number(v.mincycdur) : s.dur;
+          return Math.max(0, Math.min(1, cyc - 0.02));
+        },
+        help: 'Delay of a single echo of the whole output, in seconds. 0 for no echo. Must stay below the fastest repeat time.' },
       { name: 'echshift', label: 'Echo shift', min: -4, max: 4, default: 1, step: 1, help: 'How many channels to the right (negative = left) the echo is displaced. Ignored when there is no echo.' },
     ],
     blurb: 'Repeat the source in phasing cyclestreams that drift apart and resynchronise across the output channels (Reich-style phase loops).',

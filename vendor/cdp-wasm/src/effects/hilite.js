@@ -1,6 +1,8 @@
 // Effect entries for CDP's `hilite` program.
 // Entry shape and arg-token grammar: see the header comment in ../effects.js.
 
+import { windowsIn } from './helpers.js';
+
 export default [
   {
     id: 'hilite.trace', label: 'Trace partials', category: 'Spectral',
@@ -14,7 +16,9 @@ export default [
     program: 'hilite', domain: 'spectral', mono: false,
     args: ['bltr', '$IN', '$OUT', { p: 'blurring' }, { p: 'tracing' }],
     params: [
-      { name: 'blurring', label: 'Blur windows', min: 1, max: 100, default: 10, step: 1, help: 'How many frames are time-averaged first (the blur amount). Higher smears more.' },
+      { name: 'blurring', label: 'Blur windows', min: 1, max: 100, default: 10, step: 1,
+        srcMax: (s) => Math.min(100, Math.max(1, windowsIn(s))),  // ap->hi = wlength
+        help: 'How many frames are time-averaged first (the blur amount). Higher smears more.' },
       { name: 'tracing', label: 'Keep N loudest', min: 1, max: 64, default: 8, step: 1, help: 'How many of the loudest partials to keep after blurring. Fewer gives a thinner, purer result.' },
     ],
     blurb: 'Time-average the spectrum and then retain only the N loudest partials.',

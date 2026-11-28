@@ -15,7 +15,12 @@ export default [
       { p: 'pshift' }, { p: 'ampcut' }, '0', { p: 'seed' }],
     data: (v) => `0 ${v.start}\n${v.dur} ${v.end}\n`,
     params: [
-      { name: 'dur', label: 'Duration (s)', min: 1, max: 10, default: 4, step: 0.5, help: 'Length of the iterated output, in seconds (the last iterations may spill slightly past it).' },
+      { name: 'dur', label: 'Duration (s)', min: 1, max: 10, default: 4, step: 0.5,
+        hardMax: 32767,
+        srcMin: (s) => s.dur + 0.01,                      // ap->lo = the infile duration
+        srcMax: (s) => Math.min(32767, Math.max(10, s.dur * 8)),
+        srcDefault: (s) => s.dur * 2,                     // CDP's own default
+        help: 'Length of the iterated output, in seconds (the last iterations may spill slightly past it). Cannot be shorter than the source.' },
       { name: 'start', label: 'Start pitch (st)', min: -12, max: 12, default: 0, step: 1, help: 'Transposition of the iterations at the start, in semitones.' },
       { name: 'end', label: 'End pitch (st)', min: -12, max: 12, default: 12, step: 1, help: 'Transposition reached at the end, in semitones. The pitch of successive iterations slides from the start value to here.' },
       { name: 'delay', label: 'Delay (s)', min: 0.05, max: 1, default: 0.5, step: 0.05, help: 'Average time between iterations, in seconds. Smaller packs the repeats closer.' },

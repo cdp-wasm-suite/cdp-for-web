@@ -6,15 +6,18 @@ import {
   drawWave, drawWaveCache, wavDuration, log, setLogSink, ENVELOPE_PARAMS, axisFlags, makePartialsEditor, saveWavFile,
   canSaveFile, inEmbeddedHost, wavFileName, qrPanel, escCloses,
 } from '../ui/ui.js';
-import { GraphRunner, validateConnection, byId, inEdge, inEdges, portKind, portAccepts, GENERATORS, genById, applyGenerator, envToBrk, envToPoints, layoutGraph } from './graph.js';
+import { GraphRunner, validateConnection, byId, inEdge, inEdges, portKind, portAccepts, GENERATORS, genById, applyGenerator, genDuration, envToBrk, envToPoints, layoutGraph } from './graph.js';
 import { FAUST_PRESETS, DEFAULT_CODE, compileFaust, renderFaust } from '../dsp/faust.js';
-import { EFFECTS, effectsByCategory, wavToAudioBuffer, encodeWav, decodeAudio } from 'cdp-wasm';
+import { EFFECTS, effectsByCategory, wavToAudioBuffer, encodeWav, decodeAudio, paramRange, extractEnvelope, getPitch } from 'cdp-wasm';
 import { RECIPES } from '../data/recipes.js';
-import { openWaveformEditor, activeWaveformEditor } from '../viz/waveform-editor.js';
+import { openWaveformEditor } from '../viz/waveform-editor.js';
+import { openBpfEditor } from '../viz/bpf-editor.js';
+import { activeView } from '../viz/active-view.js';
 import { createPlayer } from '../dsp/player.js';
 import { createKeyboard } from '../ui/keyboard.js';
 import { THEMES, applyTheme, currentTheme, themeColors, FONTS, applyFont, currentFont } from '../ui/themes.js';
 import { initTempo, getBpm, setBpm } from '../data/tempo.js';
+import { getPvoc, setPvoc, isDefaultPvoc, pvocLabel, pvocResolution, POINTS_CHOICES, OVERLAP_CHOICES } from '../data/pvoc.js';
 import { fuzzyMatch } from '../data/fuzzy.js';
 import { openManual, setManualInsert, manualHasPage } from '../ui/manual.js';
 import { openCodeEditor, refreshCodeEditor, setCodeEditorErrors, setCodeEditorWav, closeCodeEditor, codeEditorPreviewWav, isCodeEditorOpen, textEditButton } from '../ui/code-editor.js';
@@ -774,6 +777,32 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     markDirty();                  // generators now render at a new rate → mark all stale
     scheduleAutoRender();
   }
+  // Spectral (PVOC) analysis settings: the points and overlap every analysis in
+  // the patch is made at (see data/pvoc.js). A patch-level setting — saved with
+  // the patch, restored by undo — so changing it restales every result, like a
+  // new sample rate does.
+  function setSpectral(v) {
+    let changed;
+    try { changed = setPvoc({ ...getPvoc(), ...v }); }
+    catch (e) { logError('error: ' + e.message); return false; }
+    if (!changed) return false;
+    log(`spectral analysis: ${pvocLabel()} (${pvocResolution(getPvoc(), sessionRate)})`);
+    markDirty();
+    scheduleAutoRender();
+    return true;
+  }
+  const spectralMenu = () => {
+    const cur = getPvoc();
+    return [
+      { group: 'Points' },
+      ...POINTS_CHOICES.map((n) => ({ label: `${n}${n === 1024 ? ' (default)' : ''}`, checked: cur.points === n, action: () => setSpectral({ points: n }) })),
+      { sep: true },
+      { group: 'Overlap' },
+      ...OVERLAP_CHOICES.map((o) => ({ label: `${o}${o === 3 ? ' (default)' : ''}`, checked: cur.overlap === o, action: () => setSpectral({ overlap: o }) })),
+      { sep: true },
+      { label: 'Reset', disabled: isDefaultPvoc(), action: () => setSpectral({ points: 1024, overlap: 3 }) },
+    ];
+  };
   // Source windows register a callback here so their ⓘ readout/warning updates
   // live when the session rate changes (not only when a new file is loaded).
   const sourceInfoHooks = new Set();
@@ -887,6 +916,150 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   function promoteToSource(wav, name) {
     const n = spawnSource();
     n.setWav(wav, name || 'region');
+  }
+
+  // ---- full-screen envelope editor ------------------------------------------
+  // The node windows' inline ∿ graphs are ~120px tall over a blank grid, which is
+  // no way to place a breakpoint against the sound it's shaping. openBpfEditor
+  // shows every envelope in the patch full-screen over a waveform of the user's
+  // choosing; these two builders are what it reads the patch through.
+  //
+  // envRefreshers holds the live inline editors, keyed exactly as the full-screen
+  // view keys its entries, so an edit made there redraws the node window sitting
+  // behind it. Rows register as they're built; a removed node drops its set.
+  const envRefreshers = new Map();   // 'nodeId:param' -> () => void
+  const envKey = (nodeId, param) => `${nodeId}:${param}`;
+  const registerEnv = (nodeId, param, refresh) => { if (refresh) envRefreshers.set(envKey(nodeId, param), refresh); };
+  const dropEnvs = (nodeId) => {
+    for (const k of [...envRefreshers.keys()]) if (k.slice(0, k.lastIndexOf(':')) === nodeId) envRefreshers.delete(k);
+  };
+  // A window's display name, as the View menu shows it.
+  const labelOf = (n) => (n.name ? `${n.name} (${titleOf(n)})` : titleOf(n));
+  // Which parameter list a node's inline envelopes are named against.
+  const envParams = (n) => (n.type === 'transform' ? (byId[n.effectId]?.params || [])
+    : n.type === 'generator' ? (genById[n.genId]?.params || [])
+    : n.type === 'faust' ? (n.params || []) : []);
+
+  // What a Breakpoint window is cabled to: the parameter(s) it modulates, so its
+  // sidebar entry reads "Filter · Cutoff (Hz)" rather than a nameless "envelope".
+  // Resolved live from the edges (not stored on the node), so it stays right when
+  // a breakpoint is re-cabled or fans out to several params. Each target carries
+  // the param spec + owning node so a single-target breakpoint can borrow the
+  // real range — the same span the runner denormalises against (_gatherBrk).
+  function brkTargets(nodeId) {
+    const out = [];
+    for (const e of patch.edges) {
+      if (e.from.node !== nodeId) continue;
+      const tn = patch.nodes.get(e.to.node);
+      if (!tn) continue;
+      const name = e.to.port.replace(/^param:/, '');
+      const p = envParams(tn).find((q) => q.name === name);
+      out.push({ node: tn, p, label: `${titleOf(tn)} · ${p?.label || name}` });
+    }
+    return out;
+  }
+
+  // Every envelope in the patch: the standalone Breakpoint windows plus the
+  // inline per-parameter ones. The sidebar groups rows under the node being
+  // MODULATED, so a single-target Breakpoint files under its target node with
+  // the param as its row label; only a fanned-out or uncabled one falls back to
+  // its own window name. Entries are re-ordered below so same-group rows stay
+  // adjacent regardless of where the windows sit in the patch.
+  // What a CDP generator's normalised envelopes resolve against in the runner
+  // (graph.js: genDuration) — its own length, not the rendered sound's, which for
+  // synfilt includes the filter ring-out. Other nodes: the editor's backdrop.
+  const normDurFor = (node) => (node?.type === 'generator' && genById[node.genId]
+    ? () => genDuration(genById[node.genId], node.state?.values, node.data) : undefined);
+  function listEnvelopes() {
+    const out = [];
+    for (const n of patch.nodes.values()) {
+      if (n.type === 'breakpoint') {
+        const targets = brkTargets(n.id);
+        // One target → borrow its range so "y val" shows real units. Many (or
+        // none) → auto-fit, since there's no single range to denormalise against.
+        const one = targets.length === 1 ? targets[0] : null;
+        out.push({
+          id: envKey(n.id, 'bp'),
+          nodeId: one ? one.node.id : n.id,
+          nodeLabel: one ? labelOf(one.node) : labelOf(n),
+          // Append the window's name only when the user actually renamed it —
+          // a fresh Breakpoint is auto-named after the param it's cabled to.
+          paramLabel: one ? (one.p?.label || one.label)
+            + (n.name && n.name !== (one.p?.label || one.label) ? ` — ${n.name}` : '')
+            : targets.length ? targets.map((t) => t.label).join(', ') : 'envelope',
+          range: one && one.p ? () => paramRange(one.p, one.node.state.values, { unlocked: !!one.node.state.unlocked }) : null,
+          normDur: one ? normDurFor(one.node) : undefined,
+          get: () => n.bp, set: (e) => { n.bp = e; },
+          onChange: () => { markDirty(); envRefreshers.get(envKey(n.id, 'bp'))?.(); },
+        });
+        continue;
+      }
+      if (!n.state?.envs) continue;
+      for (const p of envParams(n)) {
+        if (!n.state.envs[p.name]) continue;
+        out.push({
+          id: envKey(n.id, p.name), nodeId: n.id, nodeLabel: labelOf(n), paramLabel: p.label || p.name,
+          // The same span paramRow's envRange() and graph.js's envParam() resolve
+          // against — all three must agree, or a 0–1 curve is drawn against one
+          // range and rendered against another.
+          range: () => paramRange(p, n.state.values, { unlocked: !!n.state.unlocked }),
+          normDur: normDurFor(n),
+          get: () => n.state.envs[p.name], set: (e) => { n.state.envs[p.name] = e; },
+          onChange: () => { markDirty(); envRefreshers.get(envKey(n.id, p.name))?.(); },
+        });
+      }
+    }
+    // Cluster by group (first-appearance order): a Breakpoint filed under its
+    // target must sit next to that node's inline envelopes, wherever the
+    // windows happen to live in the patch.
+    const groups = new Map();   // nodeId -> entries, insertion-ordered
+    for (const e of out) {
+      if (!groups.has(e.nodeId)) groups.set(e.nodeId, []);
+      groups.get(e.nodeId).push(e);
+    }
+    return [...groups.values()].flat();
+  }
+  // Every sound the patch is currently holding, as backdrop candidates. Read
+  // through a getter so re-picking one after a Run shows the fresh audio.
+  const soundOf = (n) => (n.type === 'source' ? n.source?.wav : (n.wav || n.result || n.previewWav)) || null;
+  function listSounds() {
+    const out = [];
+    for (const n of patch.nodes.values()) {
+      if (!soundOf(n)) continue;
+      const file = n.type === 'source' && n.source?.name ? ` — ${n.source.name}` : '';
+      out.push({ id: n.id, label: labelOf(n) + file, getWav: () => soundOf(n) });
+    }
+    return out;
+  }
+  function openEnvelopeEditor(focusId = null) {
+    const envelopes = listEnvelopes();
+    if (!envelopes.length) {
+      log('no envelopes yet — switch on ∿ for a parameter, or add a Breakpoint window');
+      return;
+    }
+    openBpfEditor({
+      envelopes, sounds: listSounds(), focusId, player, audioCtx,
+      // Contour extraction from the chosen backdrop's WAV, into the active
+      // envelope. Each returns [[tSec, value], …] in real seconds:
+      //   amplitude — CDP `envel extract`, value 0–1 (normalised)
+      //   pitch     — CDP `repitch getpitch`, value in Hz (real); [] when the
+      //               material isn't pitched (a valid answer, not an error)
+      onExtract: (wav, opts) => extractEnvelope(cdp, wav, opts),
+      onPitch: (wav) => getPitch(cdp, wav),
+      // (The ⤳ Warp menu needs no callback — it reshapes points with the pure
+      // JS warps in data/bpf-warp.js, no CDP involved.)
+      // Render the patch's Output with the current envelopes so the editor can
+      // audition the processed result. Envelope edits fire markDirty (via each
+      // entry's onChange), which makes the Output stale — so this re-runs only
+      // when something changed and returns the cached result otherwise. A bank
+      // Output has no single WAV to audition (returns null).
+      onRender: async () => {
+        const o = activeOutput();
+        if (!o) return null;
+        if (o.upToDate() && o.result) return o.result;
+        return (await o.run()) || null;
+      },
+    });
   }
   async function saveWav(wav, name = wavFileName()) {
     if (!wav) return;
@@ -1304,9 +1477,15 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   function createBreakpointFor(target) {
     if (!patch.nodes.has(target.node) || inEdge(patch, target.node, target.port)) return;
     const bp = spawnBreakpoint();
+    // Name it after the parameter it's being wired to, so its title bar, the View
+    // menu and the envelope editor all say what it modulates instead of a
+    // generic "Breakpoint" (you can still rename it). The user's own rename wins:
+    // only auto-name a freshly spawned, still-unnamed node.
+    const host = node(target.node);
+    const port = (host?.paramPorts || []).find((pp) => pp.name === target.port);
+    if (port && !bp.name) { bp.name = port.label || target.port.replace(/^param:/, ''); applyTitle(bp); }
     // Drop it directly beneath the node it automates (rather than the default
     // top-left cascade, which lands on top of things and gets messy).
-    const host = node(target.node);
     if (host?.el && bp.el) {
       const x = Math.max(0, host.x);
       const y = host.y + host.el.offsetHeight + 16;
@@ -1464,6 +1643,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     n.transportDispose?.();   // drop the node's player 'change' listener
     n.pedDispose?.();         // stop the partials-editor preview animation + its listener
     n.infoDispose?.();        // unregister a Source's sample-rate info hook
+    n.pvocDispose?.();        // drop a PVOC Analyse node's settings-readout listener
+    dropEnvs(n.id);           // forget this node's inline envelope editors
     for (const e of patch.edges.filter((x) => x.from.node === n.id || x.to.node === n.id)) removeEdge(e);
     n.el?.remove();
     patch.nodes.delete(n.id);
@@ -1477,7 +1658,12 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // after it, e.g. "Filter Sweep (BREAKPOINT)". No label → just the real name.
   function applyTitle(n) {
     if (!n.titleEl) return;
-    n.titleEl.textContent = n.name ? `${n.name} (${n.baseTitle.toUpperCase()})` : n.baseTitle;
+    // A name the user gave the window wins; failing that a Source is labelled
+    // with the file it holds (n.fileTitle), so a collapsed Source — or one among
+    // several — still says which sound it is.
+    const label = n.name || n.fileTitle;
+    n.titleEl.textContent = label ? `${label} (${n.baseTitle.toUpperCase()})` : n.baseTitle;
+    if (label && label.length > 20) n.titleEl.setAttribute('data-tip', label); else n.titleEl.removeAttribute('data-tip');
   }
   // Rename via a modal prompt (right-click the title bar). Empty clears the label.
   async function renameNode(n) {
@@ -1677,7 +1863,18 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     attachWaveZoom(wave, () => n.source.wav, () => n.source.name || 'Source',
       (cropped, label) => { n.source.kind = 'file'; n.source.url = null; setWav(cropped, label); },
       () => n.waveCache);
-    const status = el('div', { class: 'muted', style: 'font-size:14px;margin:4px 0', textContent: 'empty' });
+    const status = el('div', { class: 'muted src-name', style: 'font-size:14px;margin:4px 0', textContent: 'empty' });
+    // The status line shows the file name, which can be far longer than the
+    // window is wide (and unbreakable — underscores, no spaces). CSS keeps it
+    // inside the window on at most two lines; anything long enough to be cut
+    // gets the full text as a tooltip.
+    // Title the window after its file (see applyTitle). Not n.name: that is the
+    // user's own label, saved with the patch and offered back in Rename.
+    const setFileTitle = (name) => { n.fileTitle = name && name !== 'Source' ? name : null; applyTitle(n); };
+    const setStatus = (text) => {
+      status.textContent = text;
+      if (text.length > 28) status.setAttribute('data-tip', text); else status.removeAttribute('data-tip');
+    };
     const transport = makeTransport(() => n.source.wav);
     n.transportDispose = transport.dispose;
 
@@ -1711,7 +1908,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
 
     // `store: false` is for audio that came *out* of the store — re-putting it
     // would hash and write the same bytes again for nothing.
-    const setWav = (wav, label, { store = true } = {}) => { n.source.wav = wav; n.waveCache = null; n.source.name = label; n.source.resampledFrom = null; drawWave(wave, wav); status.textContent = label; transport.setEnabled(true); n.setDraggable(true); renderInfo(); if (store) rememberSourceAudio(n, wav); markDirty(); };
+    const setWav = (wav, label, { store = true } = {}) => { n.source.wav = wav; n.waveCache = null; n.source.name = label; n.source.resampledFrom = null; drawWave(wave, wav); setStatus(label); setFileTitle(label); transport.setEnabled(true); n.setDraggable(true); renderInfo(); if (store) rememberSourceAudio(n, wav); markDirty(); };
     n.setWav = setWav;   // lets the waveform editor promote a region into this Source
 
     // Any async fill (store restore, URL fetch, file decode, legacy regen) parks
@@ -1738,13 +1935,13 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     // shared patches, and the URL… button.
     const loadFromUrl = async (url, name) => {
       n.source.kind = 'url'; n.source.url = url; n.source.name = name || url;
-      status.textContent = 'loading…';
+      setStatus('loading…');
       try {
         const resp = await fetch(new URL(url, location.href));
         if (!resp.ok) throw new Error(`fetch ${url}: ${resp.status}`);
         setWav(await fileToWav(await resp.blob()), name || url.split('/').pop());
       } catch (e) {
-        status.textContent = 'load failed';
+        setStatus('load failed');
         logError(`audio URL failed: ${e.message} — the file's server must allow cross-origin (CORS) fetches`);
       }
     };
@@ -1799,8 +1996,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       // A file Source whose audio didn't come back with it. Name it anyway — the
       // patch always carries that — so it's clear *which* file to reopen rather
       // than leaving a blank window. Filled in below if the store has the sound.
-      status.textContent = init.name + ' · not stored here';
-      const showCached = (w) => { n.waveCache = w; drawWaveCache(wave, w); status.textContent = init.name + ' · waveform cached'; };
+      setStatus(init.name + ' · not stored here');
+      setFileTitle(init.name);
+      const showCached = (w) => { n.waveCache = w; drawWaveCache(wave, w); setStatus(init.name + ' · waveform cached'); };
       // `wave` in a saved patch predates the local audio store (and still comes
       // from a native host), so keep honouring it.
       if (n.waveCache) showCached(n.waveCache);
@@ -1813,7 +2011,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       }
     } else if (n.waveCache) {
       drawWaveCache(wave, n.waveCache);
-      status.textContent = (init?.name || 'Source') + ' · waveform cached';
+      setStatus((init?.name || 'Source') + ' · waveform cached');
+      setFileTitle(init?.name);
     }
     return n;
   }
@@ -1822,7 +2021,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // inline envelopes + data) and return WAV. Cabled breakpoints only apply on a full
   // graph run; here we mirror the runner's inline-envelope/data staging.
   async function genAudio(spec, n) {
-    const gdur = Number(n.state?.values?.dur) || 2;
+    const gdur = genDuration(spec, n.state?.values, n.data);
     const brk = {};
     for (const [name, e] of Object.entries(n.state?.envs || {})) {
       if (!e || !e.text || !e.text.trim()) continue;
@@ -1960,7 +2159,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   function spawnGenerator(genId, init = null) {
     const spec = genById[genId];
     const pos = cascadePos();
-    const state = { values: init ? { ...init.values } : {}, envs: init?.envs ? { ...init.envs } : {}, unlocked: !!init?.unlocked };
+    const state = { values: init ? { ...init.values } : {}, envs: init?.envs ? { ...init.envs } : {}, envsOff: { ...init?.envsOff }, unlocked: !!init?.unlocked };
     const n = { id: patch.nextId(), type: 'generator', genId, ...pos, state, wav: null, waveCache: init?.wave || null,
       data: init?.data ?? (spec.data ? spec.data.default : null),
       // Spectrum generators get a ◇ spectral input: cable a PVOC Analyse node in and
@@ -1978,7 +2177,17 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     // flag the button until it's regenerated. `touch` also marks downstream stale.
     const markStale = () => { if ((!n.wav && !n.waveCache) || n.stale) return; n.stale = true; genBtn.textContent = '⟳ Generate'; n.el?.classList.add('stale'); wave.classList.add('stale'); };
     const clearStale = () => { n.stale = false; genBtn.textContent = 'Generate'; n.el?.classList.remove('stale'); wave.classList.remove('stale'); };
-    const touch = () => { markStale(); markDirty(); };
+    // The envelope editors read the generator's length live (genDuration), so an
+    // edit that changes it — Duration, or the last time in synfilt's data — must
+    // redraw them: otherwise a seconds/beats axis keeps its old picture while
+    // drags already map through the new span, and a point moves when touched.
+    const envRefreshers = [];
+    let lastDur = genDuration(spec, state.values, n.data);
+    const touch = () => {
+      markStale(); markDirty();
+      const d = genDuration(spec, state.values, n.data);
+      if (d !== lastDur) { lastDur = d; for (const r of envRefreshers) r(); }
+    };
     const driven = {};
     const sockets = [];
     const refreshers = [];   // re-bound every row when the unlock flag flips
@@ -1998,7 +2207,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         gemSelect(sel);
       } else {
         const canEnv = !!p.env;
-        const { row, setDriven, refreshRange } = paramRow(n.state, p, { canEnv, dur: Number(state.values.dur) || 2, onChange: touch, unlocked: () => !!n.state.unlocked });
+        const { row, setDriven, refreshRange, refreshEnv } = paramRow(n.state, p, { canEnv, dur: () => genDuration(spec, state.values, n.data), onChange: touch, unlocked: () => !!n.state.unlocked, fullScreen: (name) => openEnvelopeEditor(envKey(n.id, name)) });
+        registerEnv(n.id, p.name, refreshEnv);
+        if (canEnv) envRefreshers.push(refreshEnv);
         if (refreshRange) refreshers.push(refreshRange);
         grid.appendChild(row);
         (n.paramInputs ??= {})[p.name] = row.querySelector('input[type=range]');   // so the analyser can set Frequency
@@ -2111,7 +2322,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         genPlaced = true;
         gemSelect(modeSel);
       } else {
-        const ta = el('textarea', { rows: 3, spellcheck: false, placeholder: spec.data.placeholder || '', style: 'width:100%;margin-top:4px' });
+        const ta = el('textarea', { class: 'node-data', rows: 3, spellcheck: false, placeholder: spec.data.placeholder || '', style: 'width:100%;margin-top:4px' });
         ta.value = n.data || '';
         ta.oninput = () => { n.data = ta.value; touch(); };
         const dataEdit = textEditButton({
@@ -2202,7 +2413,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   function spawnFaust(kind, init = null) {
     const presets = FAUST_PRESETS[kind] || [];
     const pos = cascadePos();
-    const state = { values: init ? { ...init.values } : {}, envs: init?.envs ? { ...init.envs } : {} };
+    const state = { values: init ? { ...init.values } : {}, envs: init?.envs ? { ...init.envs } : {}, envsOff: { ...init?.envsOff } };
     if (state.values.dur == null) state.values.dur = 3;
     // One audio input port per declared source cable (in, in2, in3…); 0 for a generator.
     const audioInPorts = (count) => Array.from({ length: count }, (_, i) => ({ name: i ? 'in' + (i + 1) : 'in', kind: 'audio', label: i ? 'in ' + (i + 1) : 'in' }));
@@ -2289,7 +2500,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       const driven = {};
       for (const p of n.params) {
         if (state.values[p.name] == null) state.values[p.name] = p.default;
-        const { row, setDriven } = paramRow(n.state, p, { canEnv: true, dur: durDur(), onChange: touch });
+        const { row, setDriven, refreshEnv } = paramRow(n.state, p, { canEnv: true, dur: durDur(), onChange: touch, fullScreen: (name) => openEnvelopeEditor(envKey(n.id, name)) });
+        registerEnv(n.id, p.name, refreshEnv);
         paramsBox.appendChild(row);
         driven[p.name] = setDriven;
         const g = makePort(n, { name: 'param:' + p.name, kind: 'breakpoint', label: p.label }, 'in');
@@ -2361,6 +2573,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         n.paramPorts = spec.params.map((p) => ({ name: 'param:' + p.name, kind: 'breakpoint', label: p.label }));
         for (const k of Object.keys(state.values)) if (k !== 'dur' && !names.has(k)) delete state.values[k];
         for (const k of Object.keys(state.envs)) if (!names.has(k)) delete state.envs[k];
+        for (const k of Object.keys(state.envsOff || {})) if (!names.has(k)) delete state.envsOff[k];
         rebuild();
         if (!opts.restoring) markDirty();
         setCodeEditorErrors(n.id, null);
@@ -2525,7 +2738,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     // to get in/out of the spectral domain); sound effects carry audio. pipeline
     // effects analyse internally — audio in/out despite domain:'spectral'.
     const kind = eff.domain === 'spectral' && !eff.pipeline ? 'spectral' : 'audio';
-    const state = init ? { values: { ...init.values }, envs: { ...init.envs }, unlocked: !!init.unlocked } : { values: {}, envs: {} };
+    const state = init ? { values: { ...init.values }, envs: { ...init.envs }, envsOff: { ...init.envsOff }, unlocked: !!init.unlocked } : { values: {}, envs: {}, envsOff: {} };
     const n = { id: patch.nextId(), type: 'transform', effectId, ...pos, state,
       inPorts: [{ name: 'in', kind }], outPort: { name: 'out', kind: eff.multiOut ? 'bank' : kind }, paramPorts: [] };
     if (eff.inputs >= 2) n.inPorts.push({ name: 'in2', kind });
@@ -2554,7 +2767,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     if ((eff.params || []).length) body.appendChild(grid);
     for (const p of eff.params || []) {
       const canEnv = (ENVELOPE_PARAMS[effectId] || []).includes(p.name);
-      const { row, setDriven, refreshRange } = paramRow(n.state, p, { canEnv, dur: 1.5, onChange: onParamChange, unlocked: () => !!n.state.unlocked });
+      const { row, setDriven, refreshRange, refreshEnv } = paramRow(n.state, p, { canEnv, dur: 1.5, onChange: onParamChange, unlocked: () => !!n.state.unlocked, fullScreen: (name) => openEnvelopeEditor(envKey(n.id, name)) });
+      registerEnv(n.id, p.name, refreshEnv);
       if (refreshRange) refreshers.push(refreshRange);
       grid.appendChild(row);
       if (canEnv) {
@@ -2600,7 +2814,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const n = { id: patch.nextId(), type: 'breakpoint', ...pos,
       bp: init?.text != null ? { ...axisFlags(init), text: init.text } : { vnorm: true, tnorm: true, text: '0 0.15\n0.5 1\n1 0.15' },
       inPorts: [], outPort: { name: 'out', kind: 'breakpoint' } };
-    const editor = makeEnvelopeEditor({ range: null, dur: 1, get: () => n.bp, set: (e) => { n.bp = e; }, onChange: markDirty });
+    const editor = makeEnvelopeEditor({ range: null, dur: 1, get: () => n.bp, set: (e) => { n.bp = e; }, onChange: markDirty,
+      fullScreen: () => openEnvelopeEditor(envKey(n.id, 'bp')) });
+    registerEnv(n.id, 'bp', editor.refresh);
     const help = [
       'BREAKPOINT ENVELOPE',
       '',
@@ -2609,6 +2825,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       'GRAPH view: drag a node · dbl-click empty space to add ·',
       '            dbl-click a node to remove.',
       'TABLE view (▤ / ⊞): one "time value" pair per line.',
+      '⤢ opens every envelope in the patch full-screen, over a',
+      '  waveform of your choosing (also View ▸ Envelope editor).',
       '',
       'The value (y) and time (x) axes are independent:',
       '',
@@ -2641,7 +2859,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     n.raw.args = args.value;
     sel.onchange = () => { n.raw.program = sel.value; args.value = exampleFor(sel.value); n.raw.args = args.value; markDirty(); n.refreshHelp?.(); };
     n.raw.program = sel.value;
-    const data = el('textarea', { rows: 3, spellcheck: false, placeholder: '$DATA breakpoints / data', style: 'width:100%;margin-top:6px' });
+    const data = el('textarea', { class: 'node-data', rows: 3, spellcheck: false, placeholder: '$DATA breakpoints / data', style: 'width:100%;margin-top:6px' });
     data.oninput = () => { n.raw.data = data.value; markDirty(); };
     const dataEdit = textEditButton({
       title: 'Raw CDP — $DATA',
@@ -2682,6 +2900,16 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const body = el('div', { class: 'muted', style: 'font-size:14px;max-width:190px',
       textContent: anal ? 'Audio → spectral. Feed spectral processes, then Resynthesise.'
                         : 'Spectral → audio. Ends a spectral chain.' });
+    if (anal) {
+      // Show the patch's analysis settings on the node that applies them, and
+      // keep the line current when they change (Options ▸ Spectral analysis).
+      const info = el('div', { style: 'margin-top:4px', title: 'Set in Options ▸ Spectral analysis — one setting for the whole patch' });
+      const show = () => { info.textContent = pvocLabel(); };
+      body.appendChild(info);
+      show();
+      addEventListener('pvocchange', show);
+      n.pvocDispose = () => removeEventListener('pvocchange', show);
+    }
     // Only Resynthesise ends in audio — an Analyse node's output is spectral, so
     // there's nothing draggable to offer there.
     makeWindow(n, anal ? 'PVOC Analyse' : 'PVOC Resynthesise', body,
@@ -2948,15 +3176,15 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       }
     }
     else if (n.type === 'generator') {
-      b.gen = { id: n.genId, values: { ...n.state.values }, envs: { ...n.state.envs }, data: n.data, analyse: n.getAnalyse?.(), unlocked: n.state.unlocked || undefined, stale: n.stale || undefined };
+      b.gen = { id: n.genId, values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state), data: n.data, analyse: n.getAnalyse?.(), unlocked: n.state.unlocked || undefined, stale: n.stale || undefined };
       if (embedAudio) {
         addAudioState(b.gen, n.wav);
         if (!n.wav && n.waveCache) b.gen.wave = n.waveCache;
       }
     }
-    else if (n.type === 'transform') { b.effectId = n.effectId; b.state = { values: { ...n.state.values }, envs: { ...n.state.envs }, unlocked: n.state.unlocked || undefined }; }
+    else if (n.type === 'transform') { b.effectId = n.effectId; b.state = { values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state), unlocked: n.state.unlocked || undefined }; }
     else if (n.type === 'faust') {
-      b.faust = { kind: n.faustKind, code: n.code, values: { ...n.state.values }, envs: { ...n.state.envs }, stale: n.stale || undefined };
+      b.faust = { kind: n.faustKind, code: n.code, values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state), stale: n.stale || undefined };
       if (embedAudio) {
         addAudioState(b.faust, n.wav);
         if (!n.wav && n.waveCache) b.faust.wave = n.waveCache;
@@ -2975,10 +3203,18 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     }
     return b;
   }
+  // Envelopes switched off with ∿ are parked in state.envsOff so the curve comes
+  // back when the envelope is switched on again (see paramRow). They travel with
+  // the patch, but only when there are any — most nodes have none.
+  function parkedEnvs(state) {
+    const off = state?.envsOff;
+    return off && Object.keys(off).length ? { ...off } : undefined;
+  }
   function serialize({ embedAudio = false } = {}) {
     const nodes = [...patch.nodes.values()].filter((n) => n.type !== 'log').map((n) => serializeNode(n, embedAudio));
     const edges = patch.edges.map((e) => ({ from: { ...e.from }, to: { ...e.to } }));
     const out = { app: 'cdp-web-patch', v: 1, tempo: getBpm(), nodes, edges };
+    if (!isDefaultPvoc()) out.pvoc = getPvoc();   // only stored when changed; absent = CDP's 1024 / 3
     if (keyboardVisible()) out.sampler = true;   // only stored when shown; absent = hidden
     if (patchMeta) out.metadata = patchMeta;
     return out;
@@ -3211,6 +3447,10 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     applyingPatch = true;
     patchMeta = data.metadata || null;
     if (typeof data.tempo === 'number') setBpm(data.tempo);
+    // The spectral settings belong to the patch: one without the field was made
+    // at the defaults and must keep rendering at them. A value pvoc would reject
+    // (a hand-edited file) falls back to the defaults rather than failing the load.
+    try { setPvoc(data.pvoc); } catch (e) { setPvoc(null); logError(`ignored this patch's spectral settings — ${e.message}`); }
     for (const n of [...patch.nodes.values()]) if (n.type !== 'log') removeNode(n);
     if (resetSample) { lastResult = null; lastResultStale = false; lastResultLabel = ''; if (sampler) sampler.clearSample(); clearPatchHandle(); }   // resetSample ⇒ a different document, so Save must re-pick its file
     setKeyboardVisible(!!data.sampler);   // sampler dock travels with the patch (hidden unless stored)
@@ -3380,6 +3620,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const order = new Map(data.nodes.map((n, i) => [n.id, i]));
     return JSON.stringify({
       tempo: data.tempo,
+      pvoc: data.pvoc,
       nodes: data.nodes.map(({ id, ...rest }) => rest),
       edges: data.edges.map((e) => ({ f: [order.get(e.from.node), e.from.port], t: [order.get(e.to.node), e.to.port] })),
     });
@@ -3407,6 +3648,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   }
   function newPatch() {
     patchMeta = null;
+    setPvoc(null);   // a fresh patch analyses at the defaults
     clearPatchHandle();
     for (const n of [...patch.nodes.values()]) if (n.type !== 'log') removeNode(n);
     cascade = 0;
@@ -3508,11 +3750,12 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // the last Run, or never run) Run it first, then play.
   let transportBusy = false;   // a Run kicked off by the transport is in flight
   async function toggleTransport() {
-    // The waveform editor covers the desktop but not the transport bar, so while
-    // it's up the bar drives what's on screen — its own audio — not the patch's
-    // Output. Same rule the spacebar follows by yielding to the editor.
-    const wfx = activeWaveformEditor();
-    if (wfx) { wfx.togglePlay(); return; }
+    // A full-screen editor (waveform navigator or envelope editor) covers the
+    // desktop but not the transport bar, so while one is up the bar drives what's
+    // on screen — its own audio — not the patch's Output. Same rule the spacebar
+    // follows by yielding to the editor.
+    const view = activeView();
+    if (view) { view.togglePlay(); return; }
     if (player.isPlaying()) { player.stop(); return; }
     if (transportBusy) return;
     const o = activeOutput();
@@ -3568,7 +3811,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const typing = (tag === 'input' && type !== 'range') || tag === 'textarea' || tag === 'select' || ae?.isContentEditable;
     if (typing) return;
     if (ae?.closest?.('[popover]')) return;        // a dropdown / dialog is open
-    if (document.querySelector('.wfx')) return;     // the waveform editor handles its own space
+    if (document.querySelector('.wfx, .bpx')) return;   // a full-screen editor handles its own space
     e.preventDefault();
     if (e.repeat) return;                            // ignore auto-repeat while held
     ae?.blur?.();                                    // return focus to the desktop (e.g. off a slider)
@@ -3578,6 +3821,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // but not while typing in a field, or while a menu / dialog has focus.
   addEventListener('keydown', (e) => {
     if (e.key !== 'Delete' && e.key !== 'Backspace' && e.key !== 'Escape') return;
+    if (document.querySelector('.wfx, .bpx')) return;   // a full-screen editor owns these keys
     const ae = document.activeElement;
     const tag = (ae?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || ae?.isContentEditable) return;
@@ -3646,6 +3890,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   }
   if ($('m-view')) dropdown($('m-view'), () => {
     const items = [
+      { label: 'Envelope editor…', disabled: !listEnvelopes().length, action: () => openEnvelopeEditor() },
       { label: 'Show Log', checked: logVisible(), action: () => showLog(!logVisible()) },
       { label: 'Show Sampler', checked: keyboardVisible(), disabled: !sampler, action: () => toggleKeyboard() },
       { label: `Zoom in  (${modKey}+)`, action: () => zoomBy(1.2) },
@@ -3788,6 +4033,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     { label: 'Auto Render', checked: autoRender, action: () => setAutoRender(!autoRender) },
     { label: 'Sample rate', submenu: () => SR_CHOICES.map((sr) => ({ label: `${sr} Hz`, checked: sessionRate === sr, action: () => setSampleRate(sr) })) },
     { label: `Tempo: ${getBpm()} BPM…`, action: () => setTempoDialog() },
+    { label: `Spectral analysis: ${getPvoc().points} / ${getPvoc().overlap}`, submenu: spectralMenu },
     ...(inNativeHost() ? [] : [{ label: 'Stored audio…', action: () => storedAudioDialog() }]),
   ]);
   // Open the GitHub bug tracker in a new window, pre-filling the app version and
@@ -4337,7 +4583,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     setData: (id, text) => {
       const n = node(id);
       if (!n) throw new Error(`no node '${id}'`);
-      const ta = n.el.querySelector('textarea');
+      // The data box specifically: an open envelope editor on the same node has a
+      // breakpoint-table textarea of its own, which may come first.
+      const ta = n.el.querySelector('textarea.node-data');
       if (!ta) throw new Error(`node ${id} has no data text box`);
       ta.value = text;
       ta.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4363,6 +4611,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     newPatch,
     reveal: (id) => { const n = node(id); if (n) revealNode(n); },
     bpm: getBpm,
+    pvoc: getPvoc,
+    setPvoc: setSpectral,
   };
   // Plugin mode: accept a graph restored from the host's plugin state. The host may
   // push it before the CDP WASM modules finish loading (tone/raw nodes need them),

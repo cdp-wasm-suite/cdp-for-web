@@ -13,10 +13,18 @@ export default [
     // slices+1 elements, so its max is pinned at 3.
     args: ['stutter', '$IN', '$OUT', '$DATA', { p: 'dur' }, { p: 'segjoins' }, { p: 'silprop' },
       { p: 'silmin' }, { p: 'silmax' }, { p: 'seed' }, { p: 'trans', flag: '-t' }],
+    minSrcDur: 0.03,
     data: (v) => Array.from({ length: Math.round(v.slices) }, (_, i) => ((i + 1) * v.interval).toFixed(3)).join('\n') + '\n',
     params: [
       { name: 'slices', label: 'Elements', min: 2, max: 6, default: 3, step: 1, help: 'How many cut points divide the source into elements the stutter draws from. Cut points that fall past the end of a short sound are ignored.' },
-      { name: 'interval', label: 'Slice every (s)', min: 0.1, max: 0.4, default: 0.25, step: 0.05, help: 'Spacing of the cut points in the source, in seconds.' },
+      // stutter.c drops cut points past the file end with warnings, but errors
+      // if NO cut survives — the first must land over 6 ms (two 3 ms splices)
+      // before the end, hence the 7 ms margin.
+      { name: 'interval', label: 'Slice every (s)', min: 0.1, max: 0.4, default: 0.25, step: 0.05,
+        srcMin: (s) => Math.min(0.1, Math.max(0.02, (s.dur - 0.007) / 2)),
+        srcMax: (s) => Math.min(0.4, s.dur - 0.007),
+        srcDefault: (s) => Math.min(0.25, s.dur / 3),
+        help: 'Spacing of the cut points in the source, in seconds.' },
       { name: 'dur', label: 'Duration (s)', min: 1, max: 10, default: 4, step: 0.5, help: 'Length of the stuttered output, in seconds.' },
       { name: 'segjoins', label: 'Join up to', min: 1, max: 3, default: 2, step: 1, help: 'Segments may be cut from runs of up to this many joined elements. 1 cuts only from single elements.' },
       { name: 'silprop', label: 'Silence prop.', min: 0.05, max: 1, default: 0.3, step: 0.05, help: 'Proportion of the joins between segments that get a silence inserted (0 = none).' },

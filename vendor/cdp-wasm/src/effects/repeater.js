@@ -9,8 +9,15 @@ export default [
     // accelerating and dimming like a bouncing object. Output is lengthened.
     args: ['repeater', '3', '$IN', '$OUT', '$DATA', { p: 'accel' }, { p: 'warp' }, { p: 'fade' }],
     data: (v) => `0 ${v.seg} ${v.repcnt} ${v.delay}\n`,
+    // repeater.c needs the segment to hold two 5 ms splices; a segment end past
+    // the file is curtailed with warnings, so cap it at the source instead.
+    minSrcDur: 0.02,
     params: [
-      { name: 'seg', label: 'Segment (s)', min: 0.05, max: 1, default: 0.3, step: 0.05, help: 'Length of the chunk from the start of the source that gets repeated, in seconds.' },
+      { name: 'seg', label: 'Segment (s)', min: 0.05, max: 1, default: 0.3, step: 0.05,
+        srcMin: (s) => Math.min(0.05, Math.max(0.012, s.dur / 4)),
+        srcMax: (s) => Math.min(1, s.dur),
+        srcDefault: (s) => Math.min(0.3, s.dur),
+        help: 'Length of the chunk from the start of the source that gets repeated, in seconds.' },
       { name: 'repcnt', label: 'Repeats', min: 2, max: 32, default: 8, step: 1, help: 'How many times the segment bounces.' },
       { name: 'delay', label: 'Initial gap (s)', min: 0.02, max: 0.5, default: 0.12, step: 0.01, help: 'Time between the start of one repeat and the next at the beginning, in seconds. The gap shortens as it accelerates.' },
       { name: 'accel', label: 'Acceleration', min: 1, max: 4, default: 2, step: 0.1, help: 'How much the gap shortens by the end. 2 halves it — the bounces speed up toward the end.' },

@@ -20,6 +20,9 @@ export default [
       { p: 'veloc' }, { p: 'veloc' }, { p: 'dens' }, { p: 'dens' },
       { p: 'gsize' }, { p: 'gsize' }, { p: 'pshift' }, { p: 'pshift' },
       '0.7', '0.7', '5', '5', '5', '5', '50', '0.5', { p: 'outlength' }],
+    // The pinned 50 ms search range is engine-capped at twice the source
+    // length, so sources under 25 ms are rejected at any settings.
+    minSrcDur: 0.025,
     params: [
       { name: 'chans', label: 'Out channels', min: 2, max: 8, default: 2, step: 1, help: 'Number of output channels the grains are spread across.' },
       { name: 'spread', label: 'Spread (chans)', min: 0, max: 8, default: 2, step: 1, help: 'Width of the spatial image, in channels. 2 fills a stereo pair; larger values wrap further round a multichannel rig.' },
@@ -27,7 +30,10 @@ export default [
       { name: 'depth', label: 'Depth (chans)', min: 0, max: 4, default: 4, step: 1, help: 'How many channels behind the spread’s leading edges are filled with sound. CDP caps this at half the spread, so the default fills the whole spread at any width; lower it to leave spatial gaps.' },
       { name: 'veloc', label: 'Read speed ×', min: 0, max: 2, default: 1, step: 0.05, help: 'Speed of advance through the source: 1 is natural speed, 0.5 doubles the length, 0 freezes on one spot for the whole output.' },
       { name: 'dens', label: 'Density', min: 0.25, max: 4, default: 2, step: 0.25, help: 'Grain overlap. Below 1 leaves silence between grains; higher stacks more grains and gets noticeably louder.' },
-      { name: 'gsize', label: 'Grain (ms)', min: 12, max: 200, default: 50, step: 1, help: 'Grain size in milliseconds. Smaller is grittier, larger smoother.' },
+      { name: 'gsize', label: 'Grain (ms)', min: 12, max: 200, default: 50, step: 1,
+        srcMax: (s) => Math.min(200, Math.floor(s.dur * 1000)),  // ap->hi = the source length in ms
+        srcDefault: (s) => Math.min(50, Math.floor(s.dur * 500)),
+        help: 'Grain size in milliseconds. Smaller is grittier, larger smoother.' },
       { name: 'pshift', label: 'Pitch shift (st)', min: -12, max: 12, default: 0, step: 0.5, help: 'Pitch shift of the grains, in semitones.' },
       { name: 'outlength', label: 'Max length (s)', min: 1, max: 20, default: 4, step: 0.5, help: 'Cap on the output length, in seconds. Sets the length outright when Read speed is 0 (freeze).' },
     ],

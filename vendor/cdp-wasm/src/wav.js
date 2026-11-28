@@ -98,6 +98,33 @@ export function floatWavIsSane(bytes, limit = 100) {
 }
 
 /**
+ * Is this byte array a 32-bit float WAV? Read from the header alone — no sample
+ * decoding, no allocation. Returns false for PCM WAVs, AIFFs, and anything that
+ * doesn't parse, i.e. for every file that would need re-encoding to reach CDP's
+ * native float format.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {boolean}
+ */
+export function isFloat32Wav(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.byteLength < 12 || str(dv, 0, 4) !== 'RIFF' || str(dv, 8, 4) !== 'WAVE') return false;
+  let pos = 12;
+  while (pos + 8 <= dv.byteLength) {
+    const id = str(dv, pos, 4);
+    const size = dv.getUint32(pos + 4, true);
+    const body = pos + 8;
+    if (id === 'fmt ') {
+      let tag = dv.getUint16(body, true);
+      if (tag === FMT_EXTENSIBLE && size >= 24) tag = dv.getUint16(body + 24, true);
+      return tag === FMT_FLOAT && dv.getUint16(body + 14, true) === 32;
+    }
+    pos = body + size + (size & 1);
+  }
+  return false;
+}
+
+/**
  * Frame count of a WAV file, read from the header alone — no sample decoding,
  * no allocation. Returns 0 for anything that doesn't parse as a WAV, so a
  * positive result always means real sample frames are present.

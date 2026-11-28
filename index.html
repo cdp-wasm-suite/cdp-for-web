@@ -298,7 +298,7 @@
     .marquee { position: absolute; border: 1px dashed var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); pointer-events: none; z-index: 9999; }
     .gwin-bar { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-bottom: var(--frame);
                 cursor: move; user-select: none; font: 16px/1 var(--ui); text-transform: uppercase; letter-spacing: 1px; touch-action: none; }
-    .gwin-title { flex: 1; text-align: center; white-space: nowrap; overflow: hidden; }
+    .gwin-title { flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .gwin-close { width: 18px; height: 18px; padding: 0; border: var(--frame); background: var(--paper);
                   line-height: 1; flex: none; cursor: pointer; font: 13px/1 var(--ui); }
     .gwin-close:active { background: var(--ink); color: var(--paper); }
@@ -636,6 +636,69 @@
     .wfx-wave { position: absolute; inset: 0; width: 100%; height: 100%;
       image-rendering: pixelated; display: block; }
 
+    /* ---- full-screen envelope (BPF) editor ----
+       Same overlay chrome as the waveform navigator above — it also stops short
+       of the transport bar so the bottom ▶ stays put and drives this view's
+       audio. Adds a left sidebar listing every envelope in the patch. */
+    .bpx {
+      position: fixed; inset: 0; bottom: var(--bottom-h); z-index: 10000; margin: 0; padding: 0; border: 0;
+      background: var(--paper); color: var(--ink); display: flex; flex-direction: column;
+      font: 16px/1.25 var(--ui);
+    }
+    .bpx-toolbar { display: flex; align-items: center; gap: 10px; row-gap: 5px; padding: 5px 8px;
+      border-bottom: var(--frame); flex: none; flex-wrap: wrap; }
+    .bpx-grp { display: flex; gap: 4px; flex: none; align-items: center; }
+    .bpx-toolbar button { font: 15px/1 var(--ui); background: var(--paper); color: var(--ink); border: var(--frame);
+      border-radius: 0; padding: 6px 10px; margin: 0; cursor: pointer; min-width: 30px; }
+    .bpx-toolbar button:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+    .bpx-toolbar button:active:not(:disabled), .bpx-toolbar button.on { background: var(--ink); color: var(--paper); }
+    .bpx-toolbar button:disabled { opacity: .4; cursor: default; }
+    /* the y/x toggles cycle between labels of different width — a fixed box stops
+       the toolbar shuffling as the mode changes */
+    .bpx-axis { min-width: 4.2rem; text-align: center; }
+    .bpx-grp .gem-trigger { font: 14px var(--ui); }
+    .bpx-spacer { flex: 1; }
+    .bpx-btn { width: 26px; height: 26px; padding: 0; line-height: 1; flex: none;
+      border: var(--frame); background: var(--paper); color: var(--ink); cursor: pointer; font: 18px/1 var(--ui); margin: 0; }
+    .bpx-btn:active { background: var(--ink); color: var(--paper); }
+    .bpx-body { flex: 1; min-height: 0; display: flex; }
+    .bpx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .bpx-ruler { flex: none; display: block; width: 100%; height: 22px; border-bottom: var(--frame);
+      image-rendering: pixelated; }
+    .bpx-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+    .bpx-canvas { position: absolute; inset: 0; width: 100%; height: 100%;
+      image-rendering: pixelated; display: block; }
+    .bpx-statusbar { flex: none; display: flex; align-items: center; padding: 4px 10px; border-top: var(--frame);
+      overflow: hidden; white-space: nowrap; }
+    .bpx-readout { color: var(--ink); opacity: .85; font-variant-numeric: tabular-nums; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; }
+    /* sidebar: the patch's envelopes, grouped by the window that owns them */
+    .bpx-side { flex: none; width: 232px; border-right: var(--frame); overflow-y: auto; padding-bottom: 8px; }
+    .bpx-side-title { font: 13px var(--ui); padding: 5px 8px; border-bottom: var(--frame);
+      background: var(--ink); color: var(--paper); position: sticky; top: 0; z-index: 1; }
+    .bpx-group { font: 13px var(--ui); opacity: .7; padding: 8px 8px 2px; }
+    .bpx-env { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; }
+    .bpx-env:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
+    .bpx-env.on { background: var(--ink); color: var(--paper); }
+    .bpx-env-label { flex: 1; min-width: 0; font: 14px var(--ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bpx-eye { flex: none; width: 20px; height: 20px; padding: 0; margin: 0; line-height: 1;
+      border: var(--frame); background: transparent; color: inherit; cursor: pointer; font: 12px/1 var(--ui); }
+    .bpx-eye:disabled { cursor: default; opacity: .8; }
+    /* Phones: the sidebar would eat the stage, so lay it across the top and
+       scroll it sideways instead. */
+    @media (max-width: 700px) {
+      .bpx-toolbar { gap: 5px; padding: 5px 6px; }
+      .bpx-grp { gap: 3px; }
+      .bpx-toolbar button { padding: 6px 7px; font-size: 14px; min-width: 28px; }
+      .bpx-body { flex-direction: column; }
+      .bpx-side { width: auto; max-height: 92px; border-right: 0; border-bottom: var(--frame);
+        display: flex; align-items: stretch; overflow-x: auto; overflow-y: hidden; padding-bottom: 0; }
+      .bpx-side-title { display: none; }
+      .bpx-group { display: flex; align-items: center; padding: 0 6px; border-right: var(--frame); }
+      .bpx-env { padding: 4px 6px; }
+      .bpx-env-label { flex: none; max-width: 96px; }
+    }
+
     /* ---- typography / controls ---- */
     code { font-family: var(--ui); font-size: .92em; background: var(--ink); color: var(--paper); padding: 0 5px; }
     label { color: var(--ink); margin-right: .25rem; }
@@ -662,6 +725,9 @@
     .transport-play.playing > span:first-child { visibility: hidden; }   /* ▶ Play */
     .transport-play.playing > span:last-child { visibility: visible; }
     /* Source ⓘ readout; a rate mismatch vs the session rate inverts to a badge */
+    /* A Source's file-name line: break anywhere (names are often one unbroken
+       run of underscores) and stop at two lines, so it never leaves the window. */
+    .src-name { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
     .sr-warn { opacity: 1; }
     .sr-info.sr-warn { background: var(--ink); color: var(--paper); padding: 2px 5px; }
     /* active state for toggle buttons (e.g. Loop) */

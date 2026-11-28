@@ -126,6 +126,23 @@ export const RECIPES = [
     '0 1 0 4.0206 0 10.2746 0\n0.1 1 1 4.0206 0.041 10.2746 0.077\n0.2 1 0.521 4.0206 0.011 10.2746 0.047\n0.3 1 0.135 4.0206 0.005 10.2746 0.035\n0.4 1 0.05 4.0206 0.001 10.2746 0.015\n0.5 1 0.047 4.0206 0.002 10.2746 0.007\n0.6 1 0.051 4.0206 0.002 10.2746 0.005\n0.7 1 0.035 4.0206 0 10.2746 0.003\n0.8 1 0.023 4.0206 0.001 10.2746 0.001\n0.9 1 0.017 4.0206 0.001 10.2746 0.001\n1 1 0.001 4.0206 0 10.2746 0',
     { mode: 'inharmonic', intervalMs: 100, matchPitch: true }),
 
+  // synfilt: white noise through a filterbank tuned to a pitch line or a chord.
+  // Q is the whole character — low is breath, high is a near-sine whistle.
+  chain({ name: 'Whistled noise melody', category: 'Synthesis',
+    description: 'White noise filtered to a melody (CDP synfilt, pitch-line mode). A breakpoint on Q tightens the filters as the phrase goes on, so it starts as pitched breath and ends as a clear whistle. (With a Q envelope synfilt does not normalise its output, so a Gain stage brings the level back up.) Edit the pitch line to play another tune; MIDI 0 is a rest, and the last time sets the length.' },
+    gen('synfilt', { chans: '1', q: 60, hcnt: 2, rolloff: -12, seed: 1 },
+      '0 62\n0.7 62\n0.75 65\n1.45 65\n1.5 69\n2.2 69\n2.25 67\n2.95 67\n3 72\n3.7 72\n3.75 69\n4.45 69\n4.5 62\n6 62',
+      { q: { vnorm: false, tnorm: true, text: '0 4\n0.5 40\n1 200' } }),
+    // synfilt normalises a constant-Q render, but not one with a Q envelope,
+    // which comes out around -18 dB — so bring it back up.
+    [{ fx: 'modify.loudness', values: { gain: 5 } }]),
+
+  chain({ name: 'Noise choir', category: 'Synthesis',
+    description: 'A four-voice chord progression sung by filtered noise (CDP synfilt, chord mode), in stereo and into a reverb. Each data line is a time followed by pitch/amplitude pairs, one pair per voice; the voices glide between lines, so a pair of lines close together makes a quick chord change.' },
+    gen('synfilt_chord', { chans: '2', q: 150, hcnt: 3, rolloff: -9, seed: 7 },
+      '0 50 1 57 0.7 60 0.6 65 0.5\n1.8 50 1 57 0.7 60 0.6 65 0.5\n2 46 1 53 0.7 57 0.6 62 0.5\n3.8 46 1 53 0.7 57 0.6 62 0.5\n4 43 1 50 0.7 58 0.6 62 0.5\n5.8 43 1 50 0.7 58 0.6 62 0.5\n6 45 1 52 0.7 57 0.6 62 0.5\n7 45 1 52 0.7 57 0.6 62 0.5\n7.3 45 1 52 0.7 57 0.6 61 0.5\n9 45 1 52 0.7 57 0.6 61 0.5'),
+    [{ fx: 'reverb.reverb', values: { chans: 2, mix: 0.35, rvbtime: 3 } }]),
+
   // ---- waveset distortion ---------------------------------------------------
   chain({ name: 'Gritty saw', category: 'Distortion',
     description: 'A sawtooth roughened by waveset multiplication, then tamed in level — buzzy, raised in pitch.' },

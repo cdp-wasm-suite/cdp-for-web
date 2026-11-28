@@ -11,7 +11,10 @@ export default [
     args: ['hover2', '$IN', '$OUT', { p: 'frq' }, { p: 'loc' }, '0', '0', { p: 'dur' }],
     params: [
       { name: 'frq', label: 'Read rate (Hz)', min: 20, max: 1000, default: 200, step: 5, help: 'How fast the read-point zigzags back and forth over the chosen spot (Hz). This rate becomes the perceived pitch.' },
-      { name: 'loc', label: 'Read point (s)', min: 0, max: 10, default: 0.5, step: 0.05, help: 'Time in the source, in seconds, the zigzag read hovers around. Must lie inside the source — at or past its end there is nothing to read.' },
+      { name: 'loc', label: 'Read point (s)', min: 0, max: 10, default: 0.5, step: 0.05,
+        srcMax: (s) => Math.max(0, s.dur - 0.01),         // ap->hi = duration; at the very end there is nothing to read
+        srcDefault: (s) => s.dur / 2,                     // CDP's own default
+        help: 'Time in the source, in seconds, the zigzag read hovers around. Must lie inside the source — at or past its end there is nothing to read.' },
       { name: 'dur', label: 'Duration (s)', min: 0.5, max: 6, default: 2, step: 0.5, help: 'Length of the output, in seconds.' },
     ],
     blurb: 'Hover over a point in the file, zigzag-reading it into symmetrical zero-centred waveforms.',

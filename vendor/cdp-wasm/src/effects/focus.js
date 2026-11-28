@@ -1,6 +1,8 @@
 // Effect entries for CDP's `focus` program.
 // Entry shape and arg-token grammar: see the header comment in ../effects.js.
 
+import { hopOf, srcRate } from './helpers.js';
+
 export default [
   {
     id: 'focus.exag', label: 'Exaggerate contour', category: 'Spectral',
@@ -23,7 +25,14 @@ export default [
     id: 'focus.step', label: 'Step-freeze', category: 'Spectral',
     program: 'focus', domain: 'spectral', mono: false,
     args: ['step', '$IN', '$OUT', { p: 'step' }],
-    params: [{ name: 'step', label: 'Step (s)', min: 0.02, max: 1, default: 0.08, step: 0.01, help: 'How often the spectrum is frozen, in seconds. Larger steps hold each freeze longer, giving a more stuttering, stepped texture.' }],
+    // tklib1.c (STEP): between two analysis frames (2 hops of the run's analysis — 256 samples at the
+    // pipeline's pvoc defaults) and the length of the file — so below two hops
+    // (~6 ms at 44.1 kHz) the span inverts and no step is valid.
+    minSrcDur: 0.006,
+    params: [{ name: 'step', label: 'Step (s)', min: 0.02, max: 1, default: 0.08, step: 0.01,
+      srcMin: (s) => Math.max((2 * hopOf(s)) / srcRate(s), Math.min(0.02, s.dur / 2)),
+      srcMax: (s) => Math.min(1, s.dur),
+      help: 'How often the spectrum is frozen, in seconds. Larger steps hold each freeze longer, giving a more stuttering, stepped texture.' }],
     blurb: 'Freeze the spectrum at regular time intervals (stepped, stuttering texture).',
   },
   {
@@ -56,7 +65,10 @@ export default [
     args: ['hold', '$IN', '$OUT', '$DATA'],
     data: (v) => `${v.time} ${v.dur}\n`,
     params: [
-      { name: 'time', label: 'Hold at (s)', min: 0, max: 60, default: 0.3, step: 0.05, help: 'Moment in the source whose spectrum is held, in seconds.' },
+      { name: 'time', label: 'Hold at (s)', min: 0, max: 60, default: 0.3, step: 0.05,
+        srcMax: (s) => Math.max(0, s.dur - 0.01),         // ap_focus.c: the hold window must exist in the file
+        srcDefault: (s) => Math.min(0.3, s.dur / 2),
+        help: 'Moment in the source whose spectrum is held, in seconds. Must lie within the file.' },
       { name: 'dur', label: 'Hold for (s)', min: 0.05, max: 5, default: 0.5, step: 0.05, help: 'How long that frozen spectrum is sustained, in seconds. The output is lengthened by this hold.' },
     ],
     blurb: 'Freeze the spectrum at a chosen moment and sustain it, stretching the sound.',
@@ -69,7 +81,12 @@ export default [
     args: ['freeze', '3', '$IN', '$OUT', '$DATA'],
     data: (v) => `a${v.time}\n`,
     params: [
-      { name: 'time', label: 'Freeze from (s)', min: 0, max: 60, default: 0.5, step: 0.05, help: 'Time from which the spectrum is frozen, in seconds. The sound plays normally up to here, then holds the spectral character it had at this moment.' },
+      // A time past the end is silently clamped to the last window (a near
+      // no-op), so the cap is a usability guard rather than an engine error.
+      { name: 'time', label: 'Freeze from (s)', min: 0, max: 60, default: 0.5, step: 0.05,
+        srcMax: (s) => s.dur,
+        srcDefault: (s) => Math.min(0.5, s.dur / 2),
+        help: 'Time from which the spectrum is frozen, in seconds. The sound plays normally up to here, then holds the spectral character it had at this moment.' },
     ],
     blurb: 'Freeze the spectral character of the sound from a given moment onward.',
   },

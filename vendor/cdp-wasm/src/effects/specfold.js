@@ -1,14 +1,25 @@
 // Effect entries for CDP's `specfold` program.
 // Entry shape and arg-token grammar: see the header comment in ../effects.js.
 
+import { channelsOf } from './helpers.js';
+
+// The channel group has to fit inside the analysis. specfold counts `stt` from
+// 1 and refuses a group whose top (stt - 1 + len) passes the last channel, and
+// a start within four channels of the top — so each bound depends on the
+// analysis size *and* on the sibling. The curated 256s only bite at the default
+// 1024-point analysis (513 channels), where every pairing of them fits; with
+// fewer points the two parameters have to share the spectrum.
+const sttMax = (s, v) => Math.max(1, Math.min(256, channelsOf(s) - 4, channelsOf(s) + 1 - (Number(v.len) || 4)));
+const lenMax = (s, v) => Math.max(4, Math.min(256, channelsOf(s) + 1 - (Number(v.stt) || 1)));
+
 export default [
   {
     id: 'specfold.fold', label: 'Spectral fold', category: 'Spectral',
     program: 'specfold', domain: 'spectral', mono: false,
     args: ['specfold', '1', '$IN', '$OUT', { p: 'stt' }, { p: 'len' }, { p: 'cnt' }],
     params: [
-      { name: 'stt', label: 'Start channel', min: 1, max: 256, default: 1, step: 1, help: 'Lowest analysis channel of the group to fold (1 = bottom of the spectrum).' },
-      { name: 'len', label: 'Channels', min: 4, max: 256, default: 64, step: 2, minOf: (v) => Number(v.cnt) + 2, help: 'How many analysis channels are folded. Must be even, and the group must fit under the top of the spectrum (512 channels).' },
+      { name: 'stt', label: 'Start channel', min: 1, max: 256, default: 1, step: 1, srcMax: sttMax, help: 'Lowest analysis channel of the group to fold (1 = bottom of the spectrum).' },
+      { name: 'len', label: 'Channels', min: 4, max: 256, default: 64, step: 2, srcMax: (s, v) => Math.max(4, Math.floor(lenMax(s, v) / 2) * 2), minOf: (v) => Number(v.cnt) + 2, help: 'How many analysis channels are folded. Must be even, and the group must fit under the top of the spectrum (512 channels at the default analysis size).' },
       { name: 'cnt', label: 'Folds', min: 1, max: 32, default: 8, step: 1, help: 'How many times the group is folded over on itself. Must be fewer than the channel count.' },
     ],
     blurb: 'Fold a group of spectral channels over on itself, crossing frequency data.',
@@ -21,8 +32,8 @@ export default [
     parityExempt: 'seeded RNG (rand) differs across platforms',
     args: ['specfold', '3', '$IN', '$OUT', { p: 'stt' }, { p: 'len' }, { p: 'seed' }],
     params: [
-      { name: 'stt', label: 'Start channel', min: 1, max: 256, default: 1, step: 1, help: 'Lowest analysis channel of the group to scramble (1 = bottom of the spectrum).' },
-      { name: 'len', label: 'Channels', min: 4, max: 256, default: 128, step: 1, help: 'How many analysis channels are scrambled. The group must fit under the top of the spectrum (512 channels).' },
+      { name: 'stt', label: 'Start channel', min: 1, max: 256, default: 1, step: 1, srcMax: sttMax, help: 'Lowest analysis channel of the group to scramble (1 = bottom of the spectrum).' },
+      { name: 'len', label: 'Channels', min: 4, max: 256, default: 128, step: 1, srcMax: lenMax, help: 'How many analysis channels are scrambled. The group must fit under the top of the spectrum (512 channels at the default analysis size).' },
       { name: 'seed', label: 'Seed', min: 1, max: 64, default: 1, step: 1, help: 'Chooses which random channel permutation is used; the same seed always gives the same scramble.' },
     ],
     blurb: 'Randomly permute a group of spectral channels, scattering frequency data.',

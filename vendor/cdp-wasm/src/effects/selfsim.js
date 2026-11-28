@@ -1,6 +1,8 @@
 // Effect entry for CDP's `selfsim` program.
 // Entry shape and arg-token grammar: see the header comment in ../effects.js.
 
+import { windowsIn } from './helpers.js';
+
 export default [
   {
     id: 'selfsim.selfsim', label: 'Self-similarity', category: 'Spectral',
@@ -10,7 +12,9 @@ export default [
     parityExempt: 'window-similarity ranking amplifies FFT rounding (replacement choices can differ)',
     args: ['selfsim', '$IN', '$OUT', { p: 'index' }],
     params: [
-      { name: 'index', label: 'Similarity index', min: 1, max: 20, default: 2, step: 1, help: 'How many of the most-similar analysis windows each loud window replaces. Higher makes more of the sound converge on its loudest moments.' },
+      { name: 'index', label: 'Similarity index', min: 1, max: 20, default: 2, step: 1,
+        srcMax: (s) => Math.min(20, Math.max(1, windowsIn(s) - 1)),  // ap->hi = wlength - 1
+        help: 'How many of the most-similar analysis windows each loud window replaces. Higher makes more of the sound converge on its loudest moments.' },
     ],
     blurb: 'Replace spectral windows with the louder windows they most resemble, making the sound more self-similar.',
   },

@@ -1,6 +1,6 @@
 {
   "name": "cdp-wasm",
-  "version": "0.6.0",
+  "version": "0.8.0",
   "description": "CDP (Composers Desktop Project) audio processing programs compiled to WebAssembly, for Node.js and the browser.",
   "type": "module",
   "main": "./src/index.js",
@@ -36,7 +36,7 @@
   "scripts": {
     "build:wasm": "bash scripts/build-wasm.sh",
     "prepack": "bash scripts/build-wasm.sh && node docs/tools/render-man.mjs",
-    "test": "node test/catalog-schema.mjs && node test/catalog.mjs && node test/resizable-heap.mjs && node test/aiff.mjs && node test/float-output.mjs && node test/envelope.mjs && node test/analysis.mjs && node test/externals.mjs && node test/scalar-fallback.mjs && node test/cli.mjs && node test/patch-skill.mjs && node scripts/check-docs.mjs && npm run docs:check && node scripts/check-skill.mjs && node scripts/check-arg-order.mjs && node plugins/cdp-sound-design/skills/cdp-sound-design/scripts/smoke.mjs",
+    "test": "node test/catalog-schema.mjs && node test/source-ranges.mjs && node test/catalog.mjs && node test/resizable-heap.mjs && node test/aiff.mjs && node test/float-output.mjs && node test/envelope.mjs && node test/analysis.mjs && node test/pvoc-settings.mjs && node test/externals.mjs && node test/scalar-fallback.mjs && node test/cli.mjs && node test/patch-skill.mjs && node scripts/check-docs.mjs && npm run docs:check && node scripts/check-skill.mjs && node scripts/check-arg-order.mjs && node plugins/cdp-sound-design/skills/cdp-sound-design/scripts/smoke.mjs",
     "test:parity": "node test/parity.mjs",
     "typecheck": "npx -y --package typescript@5.7 tsc --project tsconfig.json",
     "bench": "node scripts/bench.mjs",

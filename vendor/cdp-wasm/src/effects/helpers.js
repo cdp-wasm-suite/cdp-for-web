@@ -3,12 +3,131 @@
 // channel/rate conformers (also used by applyEffect, and re-exported from
 // ../effects.js as part of the public surface).
 
-import { decodeAudio, encodeWav, wavFrameCount } from '../wav.js';
+import { decodeAudio, encodeWav, isFloat32Wav, wavFrameCount } from '../wav.js';
 
-/** Analyse a mono WAV to a PVOCEX .ana byte array. */
-export async function analyse(cdp, monoWav) {
-  return (await cdp.process('pvoc', ['anal', '1', '$IN', '$OUT'], monoWav, { outExt: 'ana' })).bytes;
+/**
+ * Analyse a mono WAV to a CDP .ana byte array (a float WAVE carrying the
+ * analysis properties in a LIST adtl chunk — CDP's own format, not PVOC-EX).
+ * The input is conformed to 32-bit float first: those properties record the
+ * source's sample type, and CDP's two-input spectral programs (morph, combine,
+ * formants vocode) reject analysis pairs whose recorded types differ — so every
+ * .ana produced here must record the same one regardless of what the caller
+ * loaded.
+ *
+ * `pvoc` chooses the analysis points and overlap (see `pvocSettings`); it
+ * defaults to the engine's own setting (`cdp.pvoc`), then to CDP's defaults.
+ */
+export async function analyse(cdp, monoWav, pvoc = cdp.pvoc) {
+  return (await cdp.process('pvoc', pvocAnalArgs(pvoc), conformFormat(monoWav), { outExt: 'ana' })).bytes;
 }
+
+/**
+ * CDP's own `pvoc anal` defaults: a 1024-point analysis (513 channels) with
+ * filter overlap 3. Every analysis this package runs uses these unless the
+ * caller chooses otherwise — on the `CDP` instance (`cdp.pvoc`), or per call
+ * (`applyEffect(..., { pvoc })`, `getPitch(cdp, wav, { pvoc })`).
+ */
+export const PVOC_DEFAULTS = Object.freeze({ points: 1024, overlap: 3 });
+
+/**
+ * The largest analysis a CDP .ana file can hold, and the `-o` overlap range.
+ * (`pvoc anal`'s usage advertises `-c` up to 32768, but it refuses anything
+ * over 8192 when writing .ana: "too large for .ana format".)
+ */
+const PVOC_MAX_POINTS = 8192;
+const PVOC_MIN_OVERLAP = 1, PVOC_MAX_OVERLAP = 4;
+
+/**
+ * Complete and validate pvoc analysis settings: `points` is `pvoc anal`'s `-c`
+ * (analysis points — a power of two, 2 to 8192; more points resolve frequency
+ * more finely and time more coarsely) and `overlap` is its `-o` (filter overlap
+ * factor, 1 to 4; higher overlaps the analysis windows more). Anything left out
+ * takes CDP's default. Throws on a value pvoc would reject, so a bad setting is
+ * reported here rather than as a failed analysis somewhere down a chain.
+ *
+ * @param {{points?:number, overlap?:number}|null} [pvoc]
+ * @returns {{points:number, overlap:number}}
+ */
+export function pvocSettings(pvoc) {
+  const points = pvoc && pvoc.points != null ? Number(pvoc.points) : PVOC_DEFAULTS.points;
+  const overlap = pvoc && pvoc.overlap != null ? Number(pvoc.overlap) : PVOC_DEFAULTS.overlap;
+  if (!Number.isInteger(points) || points < 2 || points > PVOC_MAX_POINTS || (points & (points - 1)) !== 0) {
+    throw new RangeError(`pvoc analysis points must be a power of two from 2 to ${PVOC_MAX_POINTS} (got ${pvoc.points}).`);
+  }
+  if (!Number.isInteger(overlap) || overlap < PVOC_MIN_OVERLAP || overlap > PVOC_MAX_OVERLAP) {
+    throw new RangeError(`pvoc filter overlap must be a whole number from ${PVOC_MIN_OVERLAP} to ${PVOC_MAX_OVERLAP} (got ${pvoc.overlap}).`);
+  }
+  return { points, overlap };
+}
+
+/**
+ * The `pvoc` argument list for a standard analysis (`$IN` → `$OUT`) at the
+ * given settings. Flags are only emitted for non-default values, so a default
+ * analysis is the plain `pvoc anal 1 in out` it always was.
+ */
+export function pvocAnalArgs(pvoc) {
+  const { points, overlap } = pvocSettings(pvoc);
+  const args = ['anal', '1', '$IN', '$OUT'];
+  if (points !== PVOC_DEFAULTS.points) args.push(`-c${points}`);
+  if (overlap !== PVOC_DEFAULTS.overlap) args.push(`-o${overlap}`);
+  return args;
+}
+
+/**
+ * Samples between successive analysis windows at the given settings. pvoc's
+ * window is 4N, 2N, N or N/2 samples long for overlap 1–4 (N = points) and it
+ * steps an eighth of a window at a time, so the hop is N / 2^overlap — 128
+ * samples at the defaults.
+ */
+export function pvocHop(pvoc) {
+  const { points, overlap } = pvocSettings(pvoc);
+  return Math.max(1, Math.floor(points / 2 ** overlap));
+}
+
+/**
+ * A view of `cdp` whose analysis settings are `pvoc`, for one call's worth of
+ * work. Everything else is the original engine (methods stay bound to it, so
+ * its caches are shared), which lets a per-call override reach the helpers and
+ * pipelines that only see `cdp` without touching the instance other calls use.
+ */
+export function withPvoc(cdp, pvoc) {
+  const settings = pvocSettings(pvoc);
+  return new Proxy(cdp, {
+    get(target, key) {
+      if (key === 'pvoc') return settings;
+      const v = target[key];
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+}
+
+/** Re-encode a WAV/AIFF as a 32-bit float WAV (CDP's native format) unless it already is one. */
+export function conformFormat(wav) {
+  if (isFloat32Wav(wav)) return wav;
+  const d = decodeAudio(wav);
+  return encodeWav({ sampleRate: d.sampleRate, channelData: d.channelData });
+}
+
+/** A source's sample rate, with the catalog's fallback for one left unstated. */
+export const srcRate = (s) => s.srate || 44100;
+
+/**
+ * Samples between analysis windows for a run on this source. A source context
+ * may carry the `pvoc` settings the run will use (applyEffect supplies them);
+ * without them the default analysis is assumed.
+ */
+export const hopOf = (s) => pvocHop(s.pvoc);
+
+/** Analysis channels in each window for a run on this source (CDP's `clength`): points / 2 + 1. */
+export const channelsOf = (s) => pvocSettings(s.pvoc).points / 2 + 1;
+
+/**
+ * How many analysis windows the pipeline's pvoc produces for a source (CDP's
+ * `wlength`). Every window-count bound in the catalog (blur's `windows`,
+ * selfsim's `index`, …) is CDP's `wlength` cap expressed through this one
+ * function, so they follow the analysis settings (see `hopOf`).
+ */
+export const windowsIn = (s) => Math.floor((s.dur * srcRate(s)) / hopOf(s));
 
 /**
  * Check that a CDP run wrote a usable file, or throw with its own diagnostics.
@@ -116,6 +235,8 @@ export function majorScale(root) {
  * tone or noise yields no breakpoints) — so the effect always has usable data.
  */
 export async function derivePitch(cdp, monoWav, values) {
+  const d = decodeAudio(monoWav);
+  const srcDur = d.length / d.sampleRate;
   try {
     const ana = await analyse(cdp, monoWav);
     const r = await cdp.run('repitch', ['getpitch', '2', '/in.ana', '/o.wav', '/p.txt'],
@@ -123,15 +244,33 @@ export async function derivePitch(cdp, monoWav, values) {
     const t = r.outputs['/p.txt'];
     if (t && t.length) {
       const lines = new TextDecoder().decode(t).trim().split(/\r?\n/).filter(Boolean);
-      if (lines.length >= 2) return t; // a usable, data-reduced pitch contour
+      if (lines.length >= 2) return fitContour(t, lines, srcDur, cdp.pvoc); // a usable, data-reduced pitch contour
     }
   } catch { /* fall through to the constant-pitch fallback */ }
   // Fallback: a constant pitch spanning the source (psow requires the breakpoint
   // file's time range to match the input's duration).
-  const d = decodeAudio(monoWav);
-  const dur = (d.length / d.sampleRate).toFixed(6);
+  const dur = srcDur.toFixed(6);
   const hz = values.pitch || 220;
   return `0 ${hz}\n${dur} ${hz}\n`;
+}
+
+/**
+ * An analysis runs past the end of its sound by up to a window, so the pitch
+ * contour read from it ends late — by ~20 ms at the default settings, which
+ * psow and tweet accept, but by far more once the windows are long (a
+ * 4096-point analysis at overlap 2 overruns a 2 s sound by 180 ms), and they
+ * then refuse the file as not matching the sound's length. For non-default
+ * settings, end the contour exactly at the source's duration instead. Default
+ * analyses pass through untouched, bytes and all.
+ */
+function fitContour(bytes, lines, srcDur, pvoc) {
+  const { points, overlap } = pvocSettings(pvoc);
+  if (points === PVOC_DEFAULTS.points && overlap === PVOC_DEFAULTS.overlap) return bytes;
+  const pts = lines.map((l) => l.trim().split(/\s+/).map(Number)).filter((p) => p.length >= 2 && p.every(Number.isFinite));
+  const kept = pts.filter(([t]) => t < srcDur);
+  if (kept.length === pts.length || !kept.length) return bytes;
+  const endValue = pts[kept.length][1]; // the first point past the end carries the closing pitch
+  return [...kept, [srcDur, endValue]].map(([t, v]) => `${t.toFixed(6)} ${v}`).join('\n') + '\n';
 }
 
 // Deterministic vertex layout for crystal.rotate: a seeded LCG (no

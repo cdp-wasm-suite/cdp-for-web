@@ -24,7 +24,9 @@ export default [
       { name: 'transpos', label: 'Interval (semitones)', min: -24, max: 24, default: 12, step: 1, help: 'Transposition between successive layers, in semitones. 12 stacks octaves; 7 stacks fifths. The stack builds up from the original.' },
       { name: 'count', label: 'Layers', min: 2, max: 8, default: 3, step: 1, help: 'How many transposed copies are stacked on the original.' },
       { name: 'lean', label: 'Top level', min: 0.05, max: 1, default: 0.5, step: 0.05, help: 'Loudness of the highest layer relative to the lowest. Lower makes the upper transpositions quieter.' },
-      { name: 'atk', label: 'Attack at (s)', min: 0, max: 2, default: 0, step: 0.05, help: 'Time of the attack within the source the layers are aligned to, in seconds.' },
+      { name: 'atk', label: 'Attack at (s)', min: 0, max: 2, default: 0, step: 0.05,
+        srcMax: (s) => s.dur,                             // ap->hi = the infile duration
+        help: 'Time of the attack within the source the layers are aligned to, in seconds.' },
       { name: 'gain', label: 'Gain', min: 0.1, max: 4, default: 1, step: 0.1, help: 'Overall output level of the stacked mix.' },
       { name: 'dur', label: 'Length', min: 0.1, max: 1, default: 1, step: 0.05, help: 'How much of the output to keep, as a proportion (1 = all).' },
     ],
@@ -42,15 +44,27 @@ export default [
     program: 'modify', domain: 'sound', input: 'stereo',
     parityExempt: 'randomised shudder events (rand)',
     args: ['shudder', '$IN', '$OUT', { p: 'start' }, { p: 'frq' }, { p: 'scatter' }, { p: 'spread' }, { p: 'mindepth' }, { p: 'maxdepth' }, { p: 'minwidth' }, { p: 'maxwidth' }],
+    // tklib1.c (SHUDDER): start and the event widths are capped at the infile
+    // duration, and the widths' engine floor is 0.02 s — the old curated 0.01
+    // was always rejected.
+    minSrcDur: 0.02,
     params: [
-      { name: 'start', label: 'Start (s)', min: 0, max: 5, default: 0, step: 0.05, help: 'When the shuddering begins, in seconds from the start.' },
+      { name: 'start', label: 'Start (s)', min: 0, max: 5, default: 0, step: 0.05,
+        srcMax: (s) => s.dur,                             // ap->hi = the infile duration
+        help: 'When the shuddering begins, in seconds from the start.' },
       { name: 'frq', label: 'Rate (Hz)', min: 0.5, max: 30, default: 8, step: 0.5, help: 'Average rate of the shudder events, in events per second.' },
       { name: 'scatter', label: 'Time scatter', min: 0, max: 1, default: 0.3, step: 0.05, help: 'How irregularly the events are placed in time. 0 is even; higher randomises the rhythm.' },
       { name: 'spread', label: 'Stereo spread', min: 0, max: 1, default: 0.5, step: 0.05, help: 'How widely the events are scattered across the stereo field. 0 keeps them central.' },
       { name: 'mindepth', label: 'Min depth', min: 0, max: 1, default: 0.3, step: 0.05, help: 'Smallest amplitude dip an event can make (each event picks a random value between min and max).' },
       { name: 'maxdepth', label: 'Max depth', min: 0, max: 1, default: 0.8, step: 0.05, help: 'Largest amplitude dip an event can make.' },
-      { name: 'minwidth', label: 'Min width (s)', min: 0.01, max: 0.5, default: 0.05, step: 0.01, help: 'Shortest event duration, in seconds.' },
-      { name: 'maxwidth', label: 'Max width (s)', min: 0.01, max: 0.5, default: 0.15, step: 0.01, help: 'Longest event duration, in seconds.' },
+      { name: 'minwidth', label: 'Min width (s)', min: 0.02, max: 0.5, default: 0.05, step: 0.01,
+        hardMin: 0.02,
+        srcMax: (s) => Math.min(0.5, s.dur),
+        help: 'Shortest event duration, in seconds.' },
+      { name: 'maxwidth', label: 'Max width (s)', min: 0.02, max: 0.5, default: 0.15, step: 0.01,
+        hardMin: 0.02,
+        srcMax: (s) => Math.min(0.5, s.dur),
+        help: 'Longest event duration, in seconds.' },
     ],
     blurb: 'Shudder a stereo sound with scattered amplitude dips of random depth and width.',
   },

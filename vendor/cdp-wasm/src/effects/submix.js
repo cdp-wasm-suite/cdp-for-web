@@ -7,7 +7,9 @@ export default [
     program: 'submix', domain: 'sound', inputs: 2,
     args: ['merge', '$IN', '$IN2', '$OUT', { p: 'stagger', flag: '-s' }, { p: 'skew', flag: '-k' }],
     params: [
-      { name: 'stagger', label: '2nd entry (s)', min: 0, max: 4, default: 0, step: 0.1, help: 'How long to delay the second sound before it enters, in seconds. 0 starts both together.' },
+      { name: 'stagger', label: '2nd entry (s)', min: 0, max: 4, default: 0, step: 0.1,
+        srcMax: (s) => Math.min(4, s.dur),                // ap->hi = the first infile's duration
+        help: 'How long to delay the second sound before it enters, in seconds. 0 starts both together. At most the first sound’s length.' },
       { name: 'skew', label: '1st:2nd gain', min: 0.1, max: 10, default: 1, step: 0.1, help: 'Loudness balance between the two sounds. 1 is equal; higher favours the first, lower the second.' },
     ],
     blurb: 'Mix the first and second sounds together (mono or stereo), with optional offset and balance.',

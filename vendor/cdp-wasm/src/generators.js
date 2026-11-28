@@ -42,6 +42,7 @@ import chirikov from './generators/chirikov.js';
 import multisynth from './generators/multisynth.js';
 import strands from './generators/strands.js';
 import newsynth from './generators/newsynth.js';
+import synfilt from './generators/synfilt.js';
 
 export const GENERATORS = [
   ...synth,
@@ -53,6 +54,7 @@ export const GENERATORS = [
   ...newsynth,
   ...multisynth,
   ...strands,
+  ...synfilt,
 ];
 
 export const genById = Object.fromEntries(GENERATORS.map((g) => [g.id, g]));

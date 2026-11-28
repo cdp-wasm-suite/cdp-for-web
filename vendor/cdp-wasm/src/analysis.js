@@ -6,6 +6,7 @@
 
 import { parseBreakpoints } from './envelope.js';
 import { conformChannels } from './effects.js';
+import { pvocAnalArgs } from './effects/helpers.js';
 
 /**
  * Extract a sound's pitch contour, via `pvoc anal → repitch getpitch`. Pitch
@@ -16,11 +17,14 @@ import { conformChannels } from './effects.js';
  *
  * @param {import('./index.js').CDP} cdp
  * @param {Uint8Array} wav  input WAV bytes
+ * @param {object} [opts]
+ * @param {{points?:number, overlap?:number}} [opts.pvoc]  pvoc analysis settings
+ *   for this call (default: the engine's `cdp.pvoc`, then CDP's 1024 / 3)
  * @returns {Promise<[number, number][]>}  `[time, Hz]` points (empty if unpitched)
  */
-export async function getPitch(cdp, wav) {
+export async function getPitch(cdp, wav, { pvoc = cdp.pvoc } = {}) {
   const mono = conformChannels(wav, 'mono');
-  const ana = (await cdp.process('pvoc', ['anal', '1', '$IN', '$OUT'], mono, { outExt: 'ana' })).bytes;
+  const ana = (await cdp.process('pvoc', pvocAnalArgs(pvoc), mono, { outExt: 'ana' })).bytes;
   const r = await cdp.run('repitch', ['getpitch', '2', '/in.ana', '/o.wav', '/p.txt'], {
     inputs: { '/in.ana': ana },
     outputs: ['/p.txt'],

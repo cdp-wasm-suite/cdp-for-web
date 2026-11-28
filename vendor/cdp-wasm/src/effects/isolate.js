@@ -32,7 +32,11 @@ export default [
     },
     params: [
       { name: 'pieces', label: 'Pieces', min: 2, max: 16, default: 4, step: 1, help: 'How many equal pieces to cut the sound into. Each piece becomes its own file.' },
-      { name: 'splice', label: 'Splice (ms)', min: 0, max: 500, default: 15, step: 1, help: 'Splice length at the cut points, in milliseconds.' },
+      // isolate.c pulls interior cuts half a splice apart each way and errors
+      // when a piece shrinks to nothing — each piece must outlast the splice.
+      { name: 'splice', label: 'Splice (ms)', min: 0, max: 500, default: 15, step: 1,
+        srcMax: (s, v) => Math.max(0, Math.min(500, Math.floor(1000 * s.dur / Math.max(2, Math.round(Number(v.pieces)))) - 1)),
+        help: 'Splice length at the cut points, in milliseconds.' },
     ],
     blurb: 'Cut a mono sound into equal-length pieces, each written to its own file.',
   },

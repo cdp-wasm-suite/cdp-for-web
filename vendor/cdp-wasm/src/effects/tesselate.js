@@ -13,7 +13,9 @@ export default [
     data: (v) => `${v.repeats}\n0\n`,
     params: [
       { name: 'chans', label: 'Out channels', min: 2, max: 8, default: 2, step: 2, help: 'Number of output channels (even). The source repeats on pairs of channels with slowly drifting delays.' },
-      { name: 'cycledur', label: 'Cycle (s)', min: 0.1, max: 4, default: 0.5, step: 0.05, help: 'Shortest repeat-time of the pattern, in seconds.' },
+      { name: 'cycledur', label: 'Cycle (s)', min: 0.1, max: 4, default: 0.5, step: 0.05,
+        maxOf: (v) => Number(v.outdur),                   // tesselate.c rejects a cycle longer than the output
+        help: 'Shortest repeat-time of the pattern, in seconds.' },
       { name: 'outdur', label: 'Duration (s)', min: 1, max: 20, default: 6, step: 0.5, help: 'Length of the output, in seconds.' },
       { name: 'repeats', label: 'Drift cycles', min: 2, max: 32, default: 5, step: 1, help: 'How many repeats the drifting copy takes to resynchronise with the steady one. More repeats is a slower, subtler phase-drift.' },
       { name: 'type', label: 'Drift pairing', min: 0, max: 3, default: 0, step: 1, maxOf: (v) => Number(v.chans) - 1, help: 'Which channels drift against each other: 0 odd v even, 1 adjacent, 2 alternate, 3 every third. Must be less than the channel count.' },

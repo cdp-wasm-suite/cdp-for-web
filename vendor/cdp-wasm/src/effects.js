@@ -31,7 +31,7 @@
 //                        catalog test then asserts that width, not the source's).
 
 import { decodeAudio, wavFrameCount } from './wav.js';
-import { analyse, conformChannels, conformRate, noFramesError, noOutputError, requireFrames, requireOutput } from './effects/helpers.js';
+import { analyse, conformChannels, conformRate, noFramesError, noOutputError, pvocAnalArgs, pvocSettings, requireFrames, requireOutput, withPvoc } from './effects/helpers.js';
 
 import abfpan from './effects/abfpan.js';
 import blur from './effects/blur.js';
@@ -144,7 +144,9 @@ import verges from './effects/verges.js';
 import waveform from './effects/waveform.js';
 import wrappage from './effects/wrappage.js';
 
-/** @typedef {{name:string,label:string,min:number,max:number,default:number,step?:number,help?:string,hardMin?:number,hardMax?:number}} Param */
+/** @typedef {{dur:number,srate?:number,chans?:number}} SourceInfo */
+/** @typedef {SourceInfo & {in2?:SourceInfo}} SrcContext */
+/** @typedef {{name:string,label:string,min:number,max:number,default:number|string,step?:number,help?:string,hardMin?:number,hardMax?:number,choices?:[string,string][],minOf?:(values:Record<string,number|string>)=>number,maxOf?:(values:Record<string,number|string>)=>number,srcMin?:(src:SrcContext,values:Record<string,number|string>)=>number,srcMax?:(src:SrcContext,values:Record<string,number|string>)=>number,srcHardMin?:(src:SrcContext,values:Record<string,number|string>)=>number,srcHardMax?:(src:SrcContext,values:Record<string,number|string>)=>number,srcDefault?:(src:SrcContext)=>number}} Param */
 // `help` is a short, plain-language description of what the parameter does (shown
 // in a consuming app's curated ? panel). Keep it one or two sentences, no CDP jargon.
 //
@@ -156,6 +158,35 @@ import wrappage from './effects/wrappage.js';
 // the program's own `ap->lo[]`/`ap->hi[]` table, or its manpage) so a consumer
 // can offer to unlock the full span; where they are absent, an unlocking UI just
 // stops clamping and lets CDP reject what it will not take.
+//
+// `srcMin`/`srcMax`/`srcDefault` cover the parameters whose useful span is a
+// function of the *input sound* rather than a constant. That is not a fringe
+// case: CDP fills its own `ap->lo[]`/`ap->hi[]` validation table from the
+// infile's duration at startup (dev/cdp2k/mainfuncs.c
+// `setup_param_ranges_and_defaults`), which is why `extend zigzag` insists its
+// output be longer than its input. `srcHardMin`/`srcHardMax` are the distinct
+// source-dependent engine limits that must survive unlocking a curated span.
+// The rule for choosing: a source bound that folds in taste (`max(8, dur * 8)`
+// as a sensible output ceiling) is `srcMin`/`srcMax`; one that is purely the
+// engine's goes in `srcHardMin`/`srcHardMax` as well (mchshred's scatter cap),
+// or unlocking to a static `hardMin`/`hardMax` recorded on the same side would
+// reopen it — catalog-schema.mjs checks for that. See paramRange /
+// paramDefaultFor / defaultsFor below.
+//
+// A source can also be too short for an effect *at any settings* — zigzag's
+// window must hold a minimum zig in both directions, which no combination
+// achieves below 0.1 s. Such an entry declares `minSrcDur` (seconds), and
+// consumers reject shorter sources before resolving ranges: paramRange cannot
+// express "no range" (an over-constrained span collapses to a single value,
+// which for a too-short source would look usable while violating the very
+// constraint it encodes).
+//
+// A few programs also have a *longest* workable source, for the mirror-image
+// reason: a source-relative floor meets a fixed engine ceiling (shrink's gap
+// must be at least the source duration but never more than 60 s; sfecho's
+// delay at least the source but at most an hour). Such an entry declares
+// `maxSrcDur` (seconds), with the same contract: reject longer sources up
+// front rather than resolving ranges against them.
 
 export const EFFECTS = [
   ...abfpan,
@@ -301,29 +332,152 @@ export function programsFor(effect) {
  * intersected with the static `min`/`max`, which remain the absolute limits, so
  * a parameter without them behaves exactly as before.
  *
- * `opts.unlocked` widens the static span to the program's own limits for a
- * consumer that has chosen to leave the curated range (see `hardMin`/`hardMax`
- * on Param). The sibling bounds are deliberately still applied: `min`/`max` are
- * taste, but `minOf`/`maxOf` encode constraints CDP genuinely rejects, so
- * unlocking must not reopen them.
+ * The other axis is the *source*. Where a program derives a limit from the
+ * infile's duration — `extend zigzag` needs its output longer than its input,
+ * `sfecho` its delay at least the source length — the parameter carries
+ * `srcMin`/`srcMax`, and `opts.src` supplies `{ dur, srate, chans }`. These
+ * *replace* the curated `min`/`max` (a bound that tracks the source cannot be
+ * intersected with a constant and stay useful), but only when a source is
+ * actually known: with no `opts.src` — a headless caller, an MCP catalog
+ * listing, a doc renderer — the static numbers stand and nothing changes.
+ *
+ * `opts.unlocked` widens the span to the program's own limits for a consumer
+ * that has chosen to leave the curated range (see `hardMin`/`hardMax` on Param).
+ * The source-dependent engine limits (`srcHardMin`/`srcHardMax`) and sibling
+ * bounds are deliberately still applied: curated bounds are taste, but these
+ * encode constraints CDP genuinely rejects, so unlocking must not reopen them.
+ *
+ * A source shorter than the effect's `minSrcDur` has no valid parameter set at
+ * all — check that before calling: the collapse below would hand back a single
+ * value that looks usable while violating the constraint it encodes.
  *
  * @param {object} p       a parameter descriptor
  * @param {Record<string, number|string>} [values]  the sibling values
- * @param {{unlocked?: boolean}} [opts]
+ * @param {{unlocked?: boolean, src?: {dur:number, srate?:number, chans?:number}}} [opts]
  * @returns {{min:number, max:number}}
  */
 export function paramRange(p, values = {}, opts = {}) {
-  // Only fall back to the curated bound where no engine limit has been recorded;
-  // the caller widens further from there if it wants to (see paramRow).
-  let min = opts.unlocked && p.hardMin != null ? p.hardMin : p.min;
-  let max = opts.unlocked && p.hardMax != null ? p.hardMax : p.max;
-  const bound = (fn) => { const v = Number(fn(values)); return Number.isFinite(v) ? v : null; };
-  if (typeof p.minOf === 'function') { const v = bound(p.minOf); if (v != null) min = Math.max(min, v); }
-  if (typeof p.maxOf === 'function') { const v = bound(p.maxOf); if (v != null) max = Math.min(max, v); }
+  const src = knownSource(opts.src);
+  const bound = (fn, ...args) => { const v = Number(fn(...args)); return Number.isFinite(v) ? v : null; };
+  const fromSrc = (fn) => (src && typeof fn === 'function' ? bound(fn, src, values) : null);
+  // The source-relative span where one is declared and a source is known; the
+  // curated span otherwise.
+  const sMin = fromSrc(p.srcMin), sMax = fromSrc(p.srcMax);
+  let min = sMin != null ? sMin : p.min;
+  let max = sMax != null ? sMax : p.max;
+  // Unlocked, open out to whatever engine limit has been recorded — without
+  // pulling the span back inside a source-relative bound that is itself the
+  // engine's (zigzag's output floor is the source duration at any lock state).
+  if (opts.unlocked) {
+    if (p.hardMin != null) min = Math.min(min, p.hardMin);
+    if (p.hardMax != null) max = Math.max(max, p.hardMax);
+  }
+  if (typeof p.minOf === 'function') { const v = bound(p.minOf, values); if (v != null) min = Math.max(min, v); }
+  if (typeof p.maxOf === 'function') { const v = bound(p.maxOf, values); if (v != null) max = Math.min(max, v); }
+  // Unlike srcMin/srcMax, these are never slider curation: they are the
+  // source-dependent limits enforced by CDP and therefore apply at both lock
+  // states. Apply them after widening so unlocking cannot discard them.
+  const shMin = fromSrc(p.srcHardMin), shMax = fromSrc(p.srcHardMax);
+  if (shMin != null) min = Math.max(min, shMin);
+  if (shMax != null) max = Math.min(max, shMax);
   // Over-constrained (e.g. splice turned right up): collapse to a single usable
-  // value rather than handing back an inverted range.
-  if (max < min) max = min;
+  // value rather than handing back an inverted range. The floor that won may
+  // itself sit past an engine limit (cantor's hole floor on a short file with a
+  // long splice runs past its 99% ceiling), so the collapsed value is kept
+  // inside whatever engine limits are recorded — CDP would reject it otherwise.
+  if (max < min) {
+    let v = min;
+    if (p.hardMax != null) v = Math.min(v, p.hardMax);
+    if (shMax != null) v = Math.min(v, shMax);
+    if (p.hardMin != null) v = Math.max(v, p.hardMin);
+    if (shMin != null) v = Math.max(v, shMin);
+    min = max = v;
+  }
   return { min, max };
+}
+
+/**
+ * The source a range may be measured against, or null when none is known. A
+ * source is known only when its duration is a finite number: a placeholder
+ * (`{ dur: null }`) or a duration still in string form must not be mistaken
+ * for a 0 s file, and the `src*` closures do arithmetic on `dur` directly.
+ */
+function knownSource(src) {
+  return src && typeof src.dur === 'number' && Number.isFinite(src.dur) ? src : null;
+}
+
+/**
+ * The value a parameter should start at for a given source.
+ *
+ * Mirrors CDP's own `INITIALISE_DEFAULT_VALUES` (dev/cdp2k/tklib1.c), which
+ * seeds e.g. zigzag's window end from the infile duration and its output from
+ * twice that. Falls back to the static `default` when the parameter declares no
+ * `srcDefault` or no source is known, and is always clamped into the range the
+ * same source implies.
+ *
+ * `values` must carry the *sibling* values the range is measured against: a
+ * bound coupled to another parameter (zigzag's minzig must fit twice inside
+ * its window `end`) is silently skipped when that sibling is absent, and the
+ * result can then violate it. Resolve a whole effect with {@link defaultsFor},
+ * which settles the coupling for you; call this directly only with a complete
+ * `values`.
+ *
+ * @param {object} p
+ * @param {{dur:number, srate?:number, chans?:number}|null} [src]
+ * @param {Record<string, number|string>} [values]  the sibling values
+ * @returns {number|string}  a choices parameter returns its value string as-is
+ */
+export function paramDefaultFor(p, src = null, values = {}) {
+  // A choices parameter has no numeric span to clamp into (and its default is
+  // often a string token, e.g. an FFT size).
+  if (p.choices) return p.default;
+  const known = knownSource(src);
+  let v = p.default;
+  if (known && typeof p.srcDefault === 'function') {
+    const d = Number(p.srcDefault(known));
+    if (Number.isFinite(d)) v = d;
+  }
+  const { min, max } = paramRange(p, values, { src: known });
+  return Math.min(max, Math.max(min, v));
+}
+
+/**
+ * Every parameter's starting value for a given source, settled together.
+ *
+ * Defaults are coupled: zigzag's `minzig` is bounded by its window `end`, whose
+ * own default is the source duration, so resolving the parameters one at a
+ * time in declaration order can leave an early one clamped against a sibling
+ * that has not been resolved yet. This seeds every parameter with its static
+ * default, then re-resolves them all with {@link paramDefaultFor} until nothing
+ * moves — the same fixed point a UI's refresh loop reaches, made explicit.
+ *
+ * Values in `given` are taken as-is and never re-derived — the parameters the
+ * caller has already chosen, with the rest filled in around them. That is how
+ * {@link applyEffect} completes a partial `values`.
+ *
+ * With no `src`, the static defaults come back (clamped into their static span,
+ * which they already satisfy).
+ *
+ * @param {object} effect  an entry from EFFECTS
+ * @param {{dur:number, srate?:number, chans?:number}|null} [src]
+ * @param {Record<string, number|string>} [given]  values to hold fixed
+ * @returns {Record<string, number|string>}
+ */
+export function defaultsFor(effect, src = null, given = {}) {
+  const params = effect.params || [];
+  const fixed = new Set(Object.keys(given).filter((k) => given[k] != null));
+  const values = Object.fromEntries(params.map((p) => [p.name, fixed.has(p.name) ? given[p.name] : p.default]));
+  // Two passes settle every coupling in the catalog today; the cap only guards
+  // against a future pair of bounds that chase each other.
+  for (let pass = 0, moved = true; moved && pass < 8; pass++) {
+    moved = false;
+    for (const p of params) {
+      if (fixed.has(p.name)) continue;
+      const v = paramDefaultFor(p, src, values);
+      if (v !== values[p.name]) { values[p.name] = v; moved = true; }
+    }
+  }
+  return values;
 }
 
 /**
@@ -358,8 +512,13 @@ function paramDefault(effect, name) {
  *
  * @param {import('./index.js').CDP} cdp
  * @param {object} effect  an entry from EFFECTS
- * @param {Record<string,number>} values  current parameter values
+ * @param {Record<string,number|string>} values  current parameter values
  * @param {Uint8Array} srcWav
+ * @param {object} [extra]
+ * @param {{points?:number, overlap?:number}} [extra.pvoc]  pvoc analysis
+ *   settings for this call (spectral effects, and any effect that analyses
+ *   internally): `points` is `pvoc anal -c`, `overlap` is `-o`. Overrides the
+ *   engine's `cdp.pvoc`; left out, that applies, then CDP's 1024 / 3.
  * @returns {Promise<Uint8Array>}
  */
 export async function applyEffect(cdp, effect, values, srcWav, extra = {}) {
@@ -383,9 +542,34 @@ export async function applyEffect(cdp, effect, values, srcWav, extra = {}) {
 }
 
 async function runEffect(cdp, effect, values, srcWav, extra) {
+  // Analysis settings for this run: the call's own (`extra.pvoc`) over the
+  // engine's (`cdp.pvoc`) over CDP's defaults. A per-call override is carried
+  // on a view of the engine so every helper, `derive` and `pipeline` that
+  // analyses — they only see `cdp` — picks it up, and both inputs of a
+  // two-input spectral effect are always analysed alike.
+  if (extra.pvoc != null) cdp = withPvoc(cdp, extra.pvoc);
+  const pvoc = pvocSettings(cdp.pvoc);
+  // The source's own duration gates the run and completes the values. An entry
+  // whose `minSrcDur`/`maxSrcDur` the source falls outside has no valid
+  // settings at all, so refuse it here with a plain message rather than let CDP
+  // report a baffling range error. Parameters the caller left out take the
+  // default *for this source* (defaultsFor) — the static default is the value
+  // for an unknown source, and for a source-relative parameter it is often
+  // outside the engine's range (zigzag's output must outlast a 5 s input; its
+  // static default is 2 s).
+  const src = sourceContext(srcWav, extra, pvoc);
+  const tooShort = effect.minSrcDur != null && src.dur < effect.minSrcDur;
+  const tooLong = effect.maxSrcDur != null && src.dur > effect.maxSrcDur;
+  if (tooShort || tooLong) {
+    throw new Error(`${effect.id}: the source is ${src.dur.toFixed(3)} s but this effect needs one `
+      + (tooShort ? `at least ${effect.minSrcDur} s long` : `no longer than ${effect.maxSrcDur} s`)
+      + ' — no parameter settings are valid for it.');
+  }
+  const vals = defaultsFor(effect, src, values || {});
+
   // Effects with a custom multi-step chain (e.g. pitch-data autotune) own their
   // whole processing path. (Breakpoint envelopes aren't threaded through these.)
-  if (effect.pipeline) return effect.pipeline(cdp, srcWav, values);
+  if (effect.pipeline) return effect.pipeline(cdp, srcWav, vals);
 
   // Breakpoint envelopes: any parameter can be supplied as a time-varying
   // envelope instead of a constant, via `extra.brk = { paramName: "t v\n..." }`.
@@ -393,7 +577,6 @@ async function runEffect(cdp, effect, values, srcWav, extra) {
   // value is replaced by that path so CDP reads it as a breakpoint table.
   const brk = extra.brk || {};
   const brkInputs = {};
-  const vals = { ...values };
   for (const name of Object.keys(brk)) {
     if (brk[name] == null || brk[name] === '') continue;
     const path = `/brk_${name}.brk`;
@@ -510,7 +693,7 @@ async function runEffect(cdp, effect, values, srcWav, extra) {
       return (await cdp.process('pvoc', ['synth', '$IN', '$OUT'], outAna, { inExt: 'ana' })).bytes;
     }
     const pipe = async (mono) => {
-      const ana = await cdp.process('pvoc', ['anal', '1', '$IN', '$OUT'], mono, { outExt: 'ana' });
+      const ana = await cdp.process('pvoc', pvocAnalArgs(pvoc), mono, { outExt: 'ana' });
       const out = await cdp.process(effect.program, args, ana.bytes, { inExt: 'ana', outExt: 'ana', data: staticData, extraInputs: brkInputs });
       return (await cdp.process('pvoc', ['synth', '$IN', '$OUT'], out.bytes, { inExt: 'ana' })).bytes;
     };
@@ -543,6 +726,19 @@ async function runEffect(cdp, effect, values, srcWav, extra) {
   return res.bytes;
 }
 
+/** The `{ dur, srate, chans, in2?, pvoc }` a run's ranges and defaults are measured against. */
+function sourceContext(srcWav, extra, pvoc) {
+  const info = (wav) => {
+    const d = decodeAudio(wav);
+    return { dur: d.length / d.sampleRate, srate: d.sampleRate, chans: d.numChannels };
+  };
+  const src = info(srcWav);
+  if (extra && extra.in2) src.in2 = info(extra.in2);
+  src.pvoc = pvoc;
+  return src;
+}
+
 // conformChannels/conformRate live with the shared helpers (entry closures in
 // catalog/ need them too); re-exported here so the public surface is unchanged.
 export { conformChannels, conformRate };
+export { PVOC_DEFAULTS, pvocSettings, pvocHop, pvocAnalArgs } from './effects/helpers.js';

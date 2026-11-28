@@ -17,7 +17,12 @@ export default [
     args: ['segszig', '2', '$IN', '$OUT', { p: 'repets' }, { p: 'shrinkto', flag: '-s' }, { p: 'prop', flag: '-p' }],
     params: [
       { name: 'repets', label: 'Zigzags', min: 1, max: 8, default: 3, step: 1, help: 'How many times playback zigzags back and forth across the sound. More zigzags give a longer output.' },
-      { name: 'shrinkto', label: 'Shrink to (ms)', min: 31, max: 500, default: 250, step: 1, help: 'Zigzag sweeps get progressively shorter, contracting down to this length in milliseconds (31 ms is the smallest the program allows).' },
+      // Not an engine error: distmore.c only engages the shrink while
+      // shrinkto <= prop * duration, so values above that are silently inert.
+      { name: 'shrinkto', label: 'Shrink to (ms)', min: 31, max: 500, default: 250, step: 1,
+        srcMax: (s, v) => Math.max(31, Math.min(500, Math.floor(Number(v.prop) * s.dur * 1000))),
+        srcDefault: (s) => Math.max(31, Math.min(250, Math.floor(s.dur * 500))),
+        help: 'Zigzag sweeps get progressively shorter, contracting down to this length in milliseconds (31 ms is the smallest the program allows).' },
       { name: 'prop', label: 'Portion', min: 0.2, max: 1, default: 1, step: 0.05, help: 'Proportion of the sound each zigzag sweeps across. 1 uses all of it.' },
     ],
     blurb: 'Zigzag back and forth across the sound with progressively shrinking sweeps.',

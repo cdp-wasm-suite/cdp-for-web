@@ -9,8 +9,17 @@ export default [
     params: [
       { name: 'gpcnt', label: 'Group size', min: 1, max: 16, default: 2, step: 1, help: 'How many wavesets are grouped together before the group is repeated.' },
       { name: 'rpt', label: 'Repeats', min: 2, max: 16, default: 4, step: 1, help: 'How many times each waveset group plays.' },
-      { name: 'offset', label: 'Offset (ms)', min: 1, max: 500, default: 10, step: 1, help: 'Sound skipped (and passed through untouched) before the repeating starts, in milliseconds. Must be above zero.' },
-      { name: 'dur', label: 'Output (s)', min: 1, max: 8, default: 3, step: 0.5, help: 'Repeating continues until the output reaches this length (or the source runs out).' },
+      // distortt.c: the offset must fall strictly inside the file, and the
+      // output may not be shorter than the source (ap->lo = duration — the
+      // zigzag pattern) nor longer than 100× it.
+      { name: 'offset', label: 'Offset (ms)', min: 1, max: 500, default: 10, step: 1,
+        srcMax: (s) => Math.max(1, Math.min(500, s.dur * 1000 - 1)),
+        help: 'Sound skipped (and passed through untouched) before the repeating starts, in milliseconds. Must be above zero and inside the file.' },
+      { name: 'dur', label: 'Output (s)', min: 1, max: 8, default: 3, step: 0.5,
+        srcMin: (s) => s.dur,                             // ap->lo = the infile duration
+        srcMax: (s) => Math.min(s.dur * 100, Math.max(8, s.dur * 4)),
+        srcDefault: (s) => Math.max(3, s.dur),
+        help: 'Repeating continues until the output reaches this length (or the source runs out). Cannot be shorter than the source.' },
     ],
     blurb: 'Repeat groups of wavesets until the requested duration is filled.',
   },

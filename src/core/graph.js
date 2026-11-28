@@ -7,16 +7,30 @@
 // so spectral effects work today as audio-in/audio-out. Phase 2 adds explicit
 // PVOC Analyse/Resynthesise nodes + a 'spectral' cable kind for faithful, no-
 // round-trip spectral chains.
-import { EFFECTS, applyEffect, buildArgs, paramRange, programsFor, conformChannels, conformRate, decodeAudio, encodeWav, GENERATORS, genById, applyGenerator } from 'cdp-wasm';
+import { EFFECTS, applyEffect, buildArgs, paramRange, programsFor, conformChannels, conformRate, decodeAudio, encodeWav, GENERATORS, genById, applyGenerator, pvocAnalArgs } from 'cdp-wasm';
 import { log, wavDuration, parseBrk, axisFlags } from '../ui/ui.js';
 import { renderFaust } from '../dsp/faust.js';
 // Synthesis generators now live in the package (single source of truth); re-export
 // so the patcher can keep importing them from here.
 export { GENERATORS, genById, applyGenerator };
 import { getBpm } from '../data/tempo.js';
+import { getPvoc } from '../data/pvoc.js';
 
-// Format real-valued breakpoint points to CDP "time value" text.
-const fmtPts = (pts) => pts.map(([t, v]) => `${(+t).toFixed(3)} ${+(+v).toFixed(4)}`).join('\n');
+// The length (seconds) a generator's normalised-time envelopes are stretched over.
+// Most generators have a Duration param. A few take their length from their data
+// instead — synfilt's pitch line / chord ends at the last line's time — so with no
+// `dur` we read the first number of the last data line, and fall back to 2s when
+// that is not a time (a multisynth score line starts with an instrument name).
+export function genDuration(spec, values, data) {
+  const d = Number(values?.dur);
+  if (d > 0) return d;
+  if (!spec?.params?.some((p) => p.name === 'dur') && typeof data === 'string') {
+    const last = data.split('\n').map((l) => l.trim()).filter(Boolean).pop();
+    const t = last ? Number(last.split(/\s+/)[0]) : NaN;
+    if (t > 0) return t;
+  }
+  return 2;
+}
 
 // Convert an editor envelope's points to a CDP "time value" breakpoint file,
 // denormalising each axis independently per its flags (see axisFlags):
@@ -24,29 +38,45 @@ const fmtPts = (pts) => pts.map(([t, v]) => `${(+t).toFixed(3)} ${+(+v).toFixed(
 //   time:  tnorm → scaled over `dur` seconds; else seconds, or beats→seconds.
 // CDP only knows real seconds and real values, so this is where the editor's
 // normalised/tempo conveniences are resolved.
+//
+// CDP rejects a brk file whose times aren't strictly increasing. Times are
+// written at 3-decimal precision, so two authored points less than a millisecond
+// apart (easy to make with the freehand draw tool) round to the same value and
+// would error — drop any point whose rounded time isn't past the last one kept.
 export function envToBrk(pts, p, dur, flags = {}) {
   const { vnorm, tnorm, tunit } = axisFlags(flags);
   const lo = p ? p.min : 0, hi = p ? p.max : 1, span = (hi - lo) || 1;
   const k = 60 / getBpm();
-  return pts.map(([x, y]) => {
-    const t = tnorm ? x * (dur || 1) : (tunit === 'beat' ? x * k : x);
+  const rows = [];
+  let last = -Infinity;
+  for (const [x, y] of pts) {
+    const tSec = tnorm ? x * (dur || 1) : (tunit === 'beat' ? x * k : x);
+    const t = +tSec.toFixed(3);
+    if (t <= last) continue;   // strictly increasing — collapse sub-millisecond collisions
+    last = t;
     const v = (vnorm && p) ? lo + y * span : y;
-    return `${(+t).toFixed(3)} ${+(+v).toFixed(4)}`;
-  }).join('\n');
+    rows.push(`${t.toFixed(3)} ${+(+v).toFixed(4)}`);
+  }
+  return rows.join('\n');
 }
 
 // Like envToBrk, but returns denormalised [time, value] points (real seconds,
 // real values) instead of CDP brk text — for Faust nodes, which sample envelopes
-// per render block rather than reading a .brk file. Same axis semantics.
+// per render block rather than reading a .brk file. Same axis semantics, and the
+// same monotonic-time guard so a zero-width segment can't break the sampler.
 export function envToPoints(pts, p, dur, flags = {}) {
   const { vnorm, tnorm, tunit } = axisFlags(flags);
   const lo = p ? p.min : 0, hi = p ? p.max : 1, span = (hi - lo) || 1;
   const k = 60 / getBpm();
-  return pts.map(([x, y]) => {
+  const out = [];
+  let last = -Infinity;
+  for (const [x, y] of pts) {
     const t = tnorm ? x * (dur || 1) : (tunit === 'beat' ? x * k : x);
-    const v = (vnorm && p) ? lo + y * span : y;
-    return [t, v];
-  });
+    if (t <= last) continue;   // strictly increasing times
+    last = t;
+    out.push([t, (vnorm && p) ? lo + y * span : y]);
+  }
+  return out;
 }
 
 // A normalised (0–1) envelope resolves against its parameter's range, so a node
@@ -267,7 +297,7 @@ export class GraphRunner {
         if (!spec) throw new Error('unknown generator ' + node.genId);
         // Envelopes (inline + breakpoint windows cabled to param ports), scaled
         // over the generator's own duration, become brk files for env-capable params.
-        const dur = Number(node.state?.values?.dur) || 2;
+        const dur = genDuration(spec, node.state?.values, node.data);
         const merged = this._mergeBrk(node, spec.params, dur, await this._gatherBrk(patch, node, spec, dur, memo));
         const brk = {};
         for (const [name, text] of Object.entries(merged)) {
@@ -291,7 +321,8 @@ export class GraphRunner {
       case 'pvocAnalyse': {
         const i = await get('in');
         if (!i || i.kind !== 'audio') throw new Error('PVOC Analyse needs an audio input');
-        const ana = (await this.cdp.process('pvoc', ['anal', '1', '$IN', '$OUT'], conformChannels(i.bytes, 'mono'), { outExt: 'ana' })).bytes;
+        // Analysed at the patch's spectral settings (Options ▸ Spectral analysis).
+        const ana = (await this.cdp.process('pvoc', pvocAnalArgs(getPvoc()), conformChannels(i.bytes, 'mono'), { outExt: 'ana' })).bytes;
         return { kind: 'spectral', bytes: ana, dur: i.dur };
       }
       case 'pvocResynth': {
@@ -423,6 +454,9 @@ export class GraphRunner {
     const brk = this._mergeBrk(node, eff.params, (inp && inp.dur) || 1, connectedBrk);
     if (Object.keys(brk).length) extra.brk = brk;
     if (eff.inputs >= 2) extra.in2 = (inp2 && inp2.bytes) || inp.bytes;
+    // Any analysis applyEffect makes on the way (pitch pipelines, pitch-derived
+    // data, spectral effects wrapped in anal → synth) uses the patch's settings.
+    extra.pvoc = getPvoc();
     await this.cdp.load(...programsFor(eff));
     log(`run: ${eff.label} (${eff.program})`);
     const out = await applyEffect(this.cdp, eff, node.state.values || {}, inp.bytes, extra);
@@ -467,7 +501,7 @@ export class GraphRunner {
     const tokens = args.trim().split(/\s+/).filter(Boolean);
     const inputs = {};
     let outPath = null, outAna = null;
-    const analyse = async (wav) => (await cdp.process('pvoc', ['anal', '1', '$IN', '$OUT'], conformChannels(wav, 'mono'), { outExt: 'ana' })).bytes;
+    const analyse = async (wav) => (await cdp.process('pvoc', pvocAnalArgs(getPvoc()), conformChannels(wav, 'mono'), { outExt: 'ana' })).bytes;
     if (tokens.includes('$ANA')) inputs['/in.ana'] = await analyse(inWav);
     if (tokens.includes('$ANA2')) inputs['/in2.ana'] = await analyse(in2Wav);
     const mapped = tokens.map((t) => {

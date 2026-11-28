@@ -34,13 +34,34 @@ export default [
     id: 'psow.sustain', label: 'Freeze grain (sustain)', category: 'Pitch-sync grains',
     program: 'psow', domain: 'sound', input: 'mono',
     args: ['sustain2', '$IN', '$OUT', { p: 'start' }, { p: 'end' }, { p: 'dur' }, { p: 'vibfrq' }, { p: 'vibdepth' }, { p: 'nudge' }],
+    // psow.c: the grain lies within the file, and the output floor is the
+    // source duration (ap->lo = duration) — plus room for at least two grain
+    // repeats, or the program reports "File will not be extended". The old
+    // vibdepth/nudge maxima sat above the engine's caps of 3 and 24.
+    // The grain must start 10 ms before it ends and end inside the file, so
+    // under ~14 ms the end's span inverts.
+    minSrcDur: 0.015,
     params: [
-      { name: 'start', label: 'Grain start (s)', min: 0, max: 60, default: 0.2, step: 0.05, help: 'Time at which the sustained grain is cut from the source, in seconds.' },
-      { name: 'end', label: 'Grain end (s)', min: 0.05, max: 60, default: 0.4, step: 0.05, help: 'End time of the grain in the source, in seconds.' },
-      { name: 'dur', label: 'Output (s)', min: 0.5, max: 20, default: 3, step: 0.5, help: 'Length of the sustained output, in seconds (longer than the input).' },
+      { name: 'start', label: 'Grain start (s)', min: 0, max: 60, default: 0.2, step: 0.05,
+        maxOf: (v) => Number(v.end) - 0.01,
+        srcMax: (s) => s.dur,
+        srcDefault: (s) => Math.min(0.2, s.dur / 4),
+        help: 'Time at which the sustained grain is cut from the source, in seconds.' },
+      { name: 'end', label: 'Grain end (s)', min: 0.05, max: 60, default: 0.4, step: 0.05,
+        minOf: (v) => Number(v.start) + 0.01,
+        srcMin: (s) => Math.min(0.05, s.dur),
+        srcMax: (s) => s.dur,
+        srcDefault: (s) => Math.min(0.4, s.dur / 2),
+        help: 'End time of the grain in the source, in seconds. Must lie within the file.' },
+      { name: 'dur', label: 'Output (s)', min: 0.5, max: 20, default: 3, step: 0.5,
+        hardMax: 32767,
+        srcMin: (s, v) => s.dur + 2 * Math.max(0.01, (Number(v.end) || 0) - (Number(v.start) || 0)),
+        srcMax: (s) => Math.min(32767, Math.max(20, s.dur * 4)),
+        srcDefault: (s) => s.dur + 2,
+        help: 'Length of the sustained output, in seconds (longer than the input).' },
       { name: 'vibfrq', label: 'Vibrato (Hz)', min: 0, max: 20, default: 5, step: 0.5, help: 'Rate of an added vibrato, in Hz. 0 for none.' },
-      { name: 'vibdepth', label: 'Vib depth (st)', min: 0, max: 4, default: 0.3, step: 0.05, help: 'Depth of the added vibrato, in semitones.' },
-      { name: 'nudge', label: 'Nudge', min: 0, max: 50, default: 0, step: 1, help: 'Shift the chosen grain position by this many zero-crossings.' },
+      { name: 'vibdepth', label: 'Vib depth (st)', min: 0, max: 3, default: 0.3, step: 0.05, help: 'Depth of the added vibrato, in semitones.' },
+      { name: 'nudge', label: 'Nudge', min: 0, max: 24, default: 0, step: 1, help: 'Shift the chosen grain position by this many zero-crossings.' },
     ],
     blurb: 'Freeze and sustain a single grain into a held tone, with optional vibrato.',
   },

@@ -63,8 +63,11 @@ export default [
     program: 'distort', domain: 'sound', mono: true,
     args: ['filter', '3', '$IN', '$OUT', { p: 'freqlo' }, { p: 'freqhi' }],
     params: [
-      { name: 'freqlo', label: 'Low (Hz)', min: 20, max: 4000, default: 200, step: 10, help: 'Wave-cycles whose pseudo-frequency is below this are omitted.' },
-      { name: 'freqhi', label: 'High (Hz)', min: 50, max: 12000, default: 2000, step: 10, help: 'Wave-cycles whose pseudo-frequency is above this are omitted. Cycles between low and high are kept.' },
+      // CDP's frequencies_cross() only compares the band edges when at least one
+      // is a breakpoint table: two constants with lo >= hi pass validation and
+      // silently write an empty file, so the coupling is declared here.
+      { name: 'freqlo', label: 'Low (Hz)', min: 20, max: 4000, default: 200, step: 10, maxOf: (v) => Number(v.freqhi) - 10, help: 'Wave-cycles whose pseudo-frequency is below this are omitted.' },
+      { name: 'freqhi', label: 'High (Hz)', min: 50, max: 12000, default: 2000, step: 10, minOf: (v) => Number(v.freqlo) + 10, help: 'Wave-cycles whose pseudo-frequency is above this are omitted. Cycles between low and high are kept. Must be above the low frequency.' },
     ],
     blurb: 'Drop wave-cycles outside a pseudo-frequency band (waveset band-pass).',
   },
