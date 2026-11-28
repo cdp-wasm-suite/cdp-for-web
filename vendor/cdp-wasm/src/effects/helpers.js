@@ -3,7 +3,7 @@
 // channel/rate conformers (also used by applyEffect, and re-exported from
 // ../effects.js as part of the public surface).
 
-import { decodeAudio, encodeWav } from '../wav.js';
+import { decodeAudio, encodeWav, wavFrameCount } from '../wav.js';
 
 /** Analyse a mono WAV to a PVOCEX .ana byte array. */
 export async function analyse(cdp, monoWav) {
@@ -25,6 +25,23 @@ export async function analyse(cdp, monoWav) {
 export function requireOutput(res, bytes, program, what = 'output') {
   if (!bytes || bytes.length === 0) throw noOutputError(res, program, what);
   return bytes;
+}
+
+/**
+ * Check that a finished effect chain's WAV actually contains sample frames.
+ * `requireOutput` above catches the empty-file case, but a chain can also
+ * "succeed" — every program exits 0, every intermediate file non-empty — and
+ * still synthesise zero frames: a parameter far outside its declared range can
+ * collapse the analysis until `pvoc synth` writes a header-only WAV (~2KB of
+ * "output" that passes any byte-length test). Frames, not bytes, are the signal.
+ */
+export function requireFrames(bytes, what) {
+  if (wavFrameCount(bytes) === 0) throw noFramesError(what);
+  return bytes;
+}
+
+export function noFramesError(what) {
+  return new Error(`${what} produced a WAV with no audio frames. CDP can write an empty output without reporting an error when a parameter is far outside its declared range — check the values against the catalog's min/max.`);
 }
 
 /**

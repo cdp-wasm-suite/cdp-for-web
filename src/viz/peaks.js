@@ -61,6 +61,14 @@ export function pickLevel(levels, spp) {
 export function peaksForViewport(channel, levels, vp, cssW) {
   const min = new Float32Array(cssW);
   const max = new Float32Array(cssW);
+  peaksInto(channel, levels, vp, cssW, min, max);
+  return { min, max };
+}
+
+// As above, writing into caller-owned arrays. The GPU renderer runs this every
+// frame at device-pixel width, where allocating a pair of Float32Arrays per frame
+// would hand the collector several megabytes a second for no reason.
+export function peaksInto(channel, levels, vp, cssW, min, max) {
   const span = vp.endSample - vp.startSample;
   const lvl = pickLevel(levels, span / cssW);
   const L = lvl >= 0 ? levels[lvl] : null;
@@ -80,7 +88,6 @@ export function peaksForViewport(channel, levels, vp, cssW) {
     if (lo === Infinity) { lo = 0; hi = 0; }
     min[x] = lo; max[x] = hi;
   }
-  return { min, max };
 }
 
 // Band-limited reconstruction of the waveform at pixel resolution: the true
@@ -89,9 +96,13 @@ export function peaksForViewport(channel, levels, vp, cssW) {
 // ±`radius` samples; reads neighbours outside the viewport (the kernel needs
 // them) and treats out-of-range as zero. Returns one amplitude per pixel column.
 export function sincReconstruct(channel, vp, cssW, radius = 16) {
+  return sincInto(channel, vp, cssW, new Float32Array(cssW), radius);
+}
+
+// As above, into a caller-owned array (see peaksInto for why).
+export function sincInto(channel, vp, cssW, out, radius = 16) {
   const span = vp.endSample - vp.startSample;
   const n = channel.length;
-  const out = new Float32Array(cssW);
   const PI = Math.PI;
   for (let x = 0; x < cssW; x++) {
     const t = vp.startSample + (x / cssW) * span;   // fractional sample position

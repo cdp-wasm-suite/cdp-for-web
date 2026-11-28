@@ -211,7 +211,7 @@ const EXEC = {
     return text('patch loaded\n' + patchSummary());
   },
 
-  async add_node({ type, effectId, genId } = {}) {
+  async add_node({ type, effectId, genId, faustKind } = {}) {
     let spec;
     if (type === 'transform') {
       if (!byId[effectId]) throw new Error(`no effect '${effectId}' — find ids with search_effects`);
@@ -219,8 +219,15 @@ const EXEC = {
     } else if (type === 'generator') {
       if (!genById[genId]) throw new Error(`no generator '${genId}' — generators are: ${GENERATORS.map((g) => g.id).join(', ')}`);
       spec = { type, gen: { id: genId } };
+    } else if (type === 'faust') {
+      if (!['generator', 'effect'].includes(faustKind)) throw new Error("a Faust node needs faustKind:'generator' or faustKind:'effect'");
+      spec = { type, faust: { kind: faustKind } };
     } else spec = { type };
     const n = P().addNode(spec);
+    if (n.faustReady) {
+      const result = await n.faustReady;
+      if (!result?.ok) throw result?.error || new Error('initial Faust compile failed');
+    }
     const defs = P().paramDefs(n.id);
     const ports = [...(n.inPorts || []).map((p) => `${p.name}(${p.kind})`), ...(n.outPort ? [`${n.outPort.name}(${n.outPort.kind}) out`] : [])];
     return text(`added ${nodeLine(n)}\nports: ${ports.join(', ') || 'none'}${defs.length ? `\nparams: ${defs.map((d) => d.name).join(', ')}` : ''}`);
@@ -259,6 +266,42 @@ const EXEC = {
     if (data != null) { P().setData(id, data); lines.push(`data set (${data.length} chars)`); }
     if (!lines.length) throw new Error(`nothing to set — pass params and/or data; ${id}'s params are: ${P().paramDefs(id).map((d) => d.name).join(', ') || '(none)'}`);
     return text(`${n.id}:\n` + lines.map((l) => '  ' + l).join('\n'));
+  },
+
+  async get_faust({ id } = {}) {
+    const faustNodes = P().nodes().filter((n) => n.type === 'faust');
+    if (!id) {
+      if (!faustNodes.length) return text("no Faust nodes — add one with add_node {type:'faust', faustKind:'generator'|'effect'}");
+      return text(faustNodes.map((n) => `${n.id} — ${n.faustKind}; presets: ${n.faustPresets.map((p) => `${p.id} (${p.label})`).join(', ')}`).join('\n'));
+    }
+    const n = getNode(id);
+    if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
+    return text([
+      `${n.id} — Faust ${n.faustKind}`,
+      `presets: ${n.faustPresets.map((p) => `${p.id} (${p.label})`).join(', ')}`,
+      'source:',
+      n.code,
+    ].join('\n'));
+  },
+
+  async set_faust({ id, code, preset, compile = false } = {}) {
+    const n = getNode(id);
+    if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
+    if (code != null && preset != null) throw new Error('pass code or preset, not both');
+    if (code == null && preset == null && !compile) throw new Error('nothing to do — pass code, preset and/or compile:true');
+    const lines = [];
+    if (code != null) {
+      P().setFaustCode(id, code);
+      lines.push(`source replaced (${code.length} chars)`);
+    } else if (preset != null) {
+      const p = P().setFaustPreset(id, preset);
+      lines.push(`preset loaded: ${p.id} (${p.label})`);
+    }
+    if (compile) {
+      const spec = await P().compileFaust(id);
+      lines.push(`compiled: ${spec.nIn} in, ${spec.nOut} out, ${spec.params.length} parameter(s)`);
+    } else lines.push('not compiled — call again with compile:true when the source is ready');
+    return text(`${id}:\n  ` + lines.join('\n  '));
   },
 
   async set_source({ sound, node } = {}) {
@@ -313,6 +356,11 @@ const EXEC = {
     if (redo) P().redo(); else P().undo();
     const h = P().hist();
     return text(`${redo ? 'redo' : 'undo'} — history ${h.i + 1}/${h.len}\n` + patchSummary());
+  },
+
+  async arrange() {
+    P().arrange();
+    return text(`arranged ${P().nodes().length} nodes left-to-right`);
   },
 };
 

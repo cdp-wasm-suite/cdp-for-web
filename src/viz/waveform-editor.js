@@ -12,9 +12,11 @@ import { decodeAudio, encodeWav } from 'cdp-wasm/wav';
 import { el, gemSelect, saveWavFile, canSaveFile, wavFileName } from '../ui/ui.js';
 import {
   fit, zoomAt, zoomToRange, panByPixels, followStep, clampViewport, MIN_SPAN,
-  sampleToX, xToSample, laneAt, laneRect, waterfallGeometry,
+  sampleToX, xToSample, laneAt, laneRect, ampToY, waterfallGeometry,
 } from '../ui/viewport.js';
 import { SCALES, freqToFrac, fracToFreq } from './freqscale.js';
+import { samplesForViewport } from './peaks.js';
+import { createRenderer } from './gpu/renderer.js';
 import { themeColors } from '../ui/themes.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -97,7 +99,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
   const winSel = sel([['hann', 'Hann'], ['blackman', 'Blackman-Harris'], ['hamming', 'Hamming'], ['rect', 'Rect']], 'hann', sendStft);
   const ovSel = sel([[0.5, '50%'], [0.75, '75%'], [0.875, '87.5%']], 0.75, sendStft);
   const rangeSel = sel([[40, '40 dB'], [50, '50 dB'], [60, '60 dB'], [70, '70 dB'], [80, '80 dB'], [90, '90 dB'], [100, '100 dB']], 80,
-    () => worker.postMessage({ type: 'setRange', db: +rangeSel.value }));
+    () => { worker.postMessage({ type: 'setRange', db: +rangeSel.value }); if (gpu) gpu.setDynRange(+rangeSel.value); paint(); });
   const dirSel = sel([[-1, 'Front = start'], [1, 'Front = now']], -1,
     () => worker.postMessage({ type: 'setDir', dir: +dirSel.value }));
   const smoothSel = sel([[0, 'Off'], [1, 'Low'], [2, 'Medium'], [4, 'High']], 2,
@@ -173,6 +175,16 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
   const waveCtx = waveCanvas.getContext('2d');
   const rulerCtx = ruler.getContext('2d');
 
+  // The GPU wave layer. Its canvas is never in the DOM: paintNow() blits it onto
+  // waveCanvas, so the editor keeps its single visible canvas (see the header
+  // note about stacked canvases) and the HUD, ruler and waterfall paths are
+  // unchanged. Null on any machine or build where the GPU path declines, and the
+  // worker + ImageBitmap renderer below carries on exactly as it always has.
+  const gpu = createRenderer({ ink: INK, paper: PAPER });
+  let gpuFrame = false;     // did the frame currently being painted come from the GPU?
+  let suspended = false;    // is the worker's flat-view rendering switched off?
+  let specRequested = false;
+
   const worker = new Worker(new URL('./waveform-worker.js', import.meta.url), { type: 'module' });
   worker.onerror = (e) => console.error('[wfx] worker error:', e.message, e.filename, e.lineno);
   worker.onmessageerror = (e) => console.error('[wfx] worker message error:', e);
@@ -185,6 +197,24 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
         channelData.map((a) => a.buffer),
       );
       postViewport();
+    } else if (m.type === 'loaded') {
+      // The peak pyramid, so the GPU can rebuild per-column min/max every frame
+      // without a worker round-trip. Samples come from the AudioBuffer this
+      // editor already built for playback — no extra copy.
+      if (gpu && m.pyramids) {
+        gpu.setChannels({
+          numChannels, sampleRate, pyramids: m.pyramids,
+          samples: Array.from({ length: numChannels }, (_, c) => audioBuffer.getChannelData(c)),
+        });
+        paint();
+      }
+    } else if (m.type === 'spec') {
+      if (gpu && !gpu.setSpectrogram(m.meta, m.lanes)) specRequested = false;   // too big; CPU keeps it
+      paint();
+    } else if (m.type === 'specStale') {
+      if (gpu) gpu.clearSpectrogram();
+      specRequested = false;
+      requestSpecIfNeeded();
     } else if (m.type === 'frame') {
       if (lastBitmap) lastBitmap.close();
       lastBitmap = m.bitmap;
@@ -201,7 +231,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
   }
   function setViewport(vp) {
     viewport = vp;
-    postViewport();
+    vpDirty = true;   // the worker is told once per frame, not once per event
     paint();          // instant: repaints the cached frame transformed to vp
   }
   function zoomCentered(factor) {
@@ -209,8 +239,33 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     setViewport(zoomAt(viewport, mid, factor, length));
   }
   const spectral = () => mode === 'spectrogram' || mode === 'waterfall';   // freq-axis views
+
+  // Ask the worker for the GPU's copy of the STFT the first time a spectral view
+  // needs one. The analysis itself is the same one the worker already builds for
+  // the waterfall and the hover readout, so this costs a quantise pass, not a
+  // second FFT.
+  function requestSpecIfNeeded() {
+    if (!gpu || !started || specRequested || mode !== 'spectrogram' || gpu.hasSpectrogram) return;
+    specRequested = true;
+    worker.postMessage({ type: 'requestSpec' });
+  }
+
+  // While the GPU owns the frame the worker's flat-view rendering is dead weight,
+  // so switch it off — and switch it straight back on if the GPU path drops out
+  // (context loss, a mode it can't draw, an STFT too big for the card), which is
+  // why this is re-evaluated every frame rather than latched at open.
+  function syncSuspend() {
+    const on = !!gpu && gpu.canDraw();
+    if (on === suspended) return;
+    suspended = on;
+    if (started) worker.postMessage({ type: 'suspend', on });
+    if (!on) vpDirty = true;   // the worker's viewport is stale after a suspension
+  }
+
   function setRenderMode(m) {
     mode = m;
+    if (gpu) gpu.setMode(m);
+    requestSpecIfNeeded();
     modeBtn.textContent = mode === 'spectrogram' ? '▒ Spec' : mode === 'waterfall' ? '⛰ 3D' : '∿ Wave';
     modeBtn.classList.toggle('on', mode !== 'waveform');
     scaleBtn.classList.toggle('on', spectral() && freqScale !== 'linear');
@@ -221,6 +276,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
   }
   function setFreqScale(s) {
     freqScale = s;
+    if (gpu) gpu.setFreqScale(s);
     scaleBtn.textContent = s === 'linear' ? 'Lin' : s === 'log' ? 'Log' : 'Mel';
     scaleBtn.classList.toggle('on', spectral() && freqScale !== 'linear');
     if (started) worker.postMessage({ type: 'setScale', scale: freqScale });
@@ -242,6 +298,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     ruler.style.height = RULER_H + 'px';
     ruler.width = Math.round(cssW * dpr);
     ruler.height = Math.round(RULER_H * dpr);
+    if (gpu) gpu.resize(cssW, cssH, dpr);
   }
   // 1-bit ordered-dither tile (25% ink) for the selection fill, built once. Drawn
   // in device pixels so the dots stay crisp and screen-aligned at any DPR/zoom.
@@ -254,9 +311,48 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     ditherPat = waveCtx.createPattern(tile, 'repeat');
     return ditherPat;
   }
+  // Ask for a frame rather than painting inline. A wheel burst or a pointermove
+  // storm delivers many events per displayed frame, and each paint here is a
+  // full-screen repaint at device resolution — so painting per event burns most
+  // of that work on frames nobody sees, and on a high-DPI screen it is enough to
+  // fall behind the input queue. Coalescing to one rAF also batches the worker's
+  // viewport messages (its own setTimeout(0) only merges within a single task).
+  let rafPaint = 0, vpDirty = false;
+  // The sample range the pixels on screen actually depict. With the GPU that is
+  // always the live viewport; with the worker it is whichever frame has arrived,
+  // which during a zoom is an older one stretched to fit. The gap between the two
+  // is what "slow to render" means here — the main thread never stalls, it just
+  // shows something stale — so the benchmark measures it directly.
+  let shownVp = null;
   function paint() {
+    if (closed || rafPaint) return;
+    rafPaint = requestAnimationFrame(() => { rafPaint = 0; paintNow(); });
+  }
+  function paintNow() {
     if (closed) return;
+    // A completed paint satisfies any request still queued — otherwise the
+    // playback loop, which calls setViewport (scheduling a frame) and then
+    // paints directly, leaves that scheduled frame to fire on top of the next
+    // tick's own paint, doubling the work for the whole of playback.
+    if (rafPaint) { cancelAnimationFrame(rafPaint); rafPaint = 0; }
+    syncSuspend();
+    if (vpDirty) { vpDirty = false; if (!suspended) postViewport(); }
     const W = waveCanvas.width, H = waveCanvas.height;
+
+    // The GPU path draws the whole lane area itself, at the live viewport, in one
+    // pass — no paper prefill to do, and none of the stale-frame machinery below,
+    // because there is no stale frame: every GPU frame is exact and current.
+    gpuFrame = !!gpu && gpu.draw(viewport);
+    if (gpuFrame) {
+      waveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      waveCtx.drawImage(gpu.canvas, 0, 0);
+      waveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      shownVp = viewport;
+      drawHud(viewport, false);
+      drawRuler(viewport);
+      return;
+    }
+
     // Background: paper + each lane's zero line. This shows through wherever we
     // don't yet have a fresh waveform frame (the newly-revealed edges right after
     // a zoom-out / pan), so those margins read as the waveform's flat
@@ -303,6 +399,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
       waveCtx.drawImage(lastBitmap, 0, 0, W, H);
     }
     waveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    shownVp = lastBitmap ? bitmapVp : null;
     drawHud(dv, snapped);
     drawRuler(dv);
   }
@@ -311,6 +408,11 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     // depth) — the flat time-axis overlays don't map onto it. Draw the labelled
     // 3D axis box instead.
     if (mode === 'waterfall') { drawWaterfallAxes(); return; }
+    // Zoomed in far enough to see individual samples, the GPU draws the
+    // band-limited curve but not the markers on the samples themselves — those
+    // are a few hundred fillRects at most, so they ride with the rest of the HUD
+    // rather than earning a second shader.
+    if (gpuFrame && mode === 'waveform') drawSampleDots(dv);
     // selection band: 1-bit dither fill (in device px for crisp dots) + 2px edges
     if (selection) {
       const xa = sampleToX(dv, selection.a, cssW);
@@ -338,6 +440,19 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     waveCtx.strokeRect(0.5, 0.5, cssW - 1, cssH - 1);
     drawAxis();
     if (hoverX != null && !drag) drawCrosshair();
+  }
+
+  // Dots on the actual samples, once they are far enough apart to read — the same
+  // rule and the same 3px marks as the worker's drawWaveform.
+  const DOT_SPACING_PX = 7;
+  function drawSampleDots(dv) {
+    if ((dv.endSample - dv.startSample) > cssW / DOT_SPACING_PX) return;
+    waveCtx.fillStyle = INK;
+    for (let c = 0; c < numChannels; c++) {
+      for (const p of samplesForViewport(audioBuffer.getChannelData(c), dv, cssW)) {
+        waveCtx.fillRect(p.x - 1.5, ampToY(p.v, c, cssH, numChannels) - 1.5, 3, 3);
+      }
+    }
   }
 
   const fmtHz = (f) => (f >= 1000 ? `${+(f / 1000).toFixed(f % 1000 ? 1 : 0)}k` : `${Math.round(f)}`);
@@ -531,6 +646,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     worker.postMessage({ type: 'setDir', dir: +dirSel.value });    // sync the depth direction (front = start)
     worker.postMessage({ type: 'setRot', yaw: wfYaw, pitch: wfPitch });   // sync the orbit camera
     worker.postMessage({ type: 'setSmooth', smooth: +smoothSel.value });  // sync waterfall smoothing
+    if (gpu) { gpu.setFreqScale(freqScale); gpu.setDynRange(+rangeSel.value); gpu.setMode(mode); }
     paint();
     syncFromPlayer();   // adopt a moving playhead if this audio is already playing (e.g. a node Play button)
     setTimeout(() => { if (!closed && !ready) console.warn('[wfx] worker never reported ready (1.5s)'); }, 1500);
@@ -821,7 +937,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
       const nv = followStep(viewport, playSample, cssW, FOLLOW_EDGE);
       if (nv !== viewport) setViewport(nv);
     }
-    paint();
+    paintNow();   // already inside a rAF — going through paint() would cost a frame
     rafPlay = requestAnimationFrame(tick);
   }
   // Keep this view in step with playback started from anywhere (node buttons,
@@ -905,6 +1021,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     // keeps going after the editor closes (the "peek then close" flow).
     if (player.isPlaying(wav) && player.origin === 'editor') player.stop();
     if (rafPlay) { cancelAnimationFrame(rafPlay); rafPlay = 0; }
+    if (rafPaint) { cancelAnimationFrame(rafPaint); rafPaint = 0; }
     window.removeEventListener('resize', onResize);
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('keyup', onKeyUp, true);
@@ -913,6 +1030,7 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     try { worker.postMessage({ type: 'dispose' }); } catch {}
     worker.terminate();
     if (lastBitmap) { lastBitmap.close(); lastBitmap = null; }
+    if (gpu) gpu.dispose();
     if (current === api) current = null;
     root.remove();
   }
@@ -926,6 +1044,19 @@ export function openWaveformEditor({ wav, audioCtx, name = 'audio', nodeId = nul
     isPlaying: () => player.isPlaying(wav),
     // Inspectable state (debugging / tests).
     getState: () => ({ viewport: { ...viewport }, selection: selection && { ...selection }, playing, cursorSample, loopWhole }),
+    // Narrow surface for src/viz/wfx-bench.js, so the benchmark can script camera
+    // moves without reaching into the editor's internals.
+    __bench: {
+      setViewport, getViewport: () => viewport, setRenderMode,
+      shownViewport: () => shownVp,
+      cssW: () => cssW,
+      backend: () => (gpuFrame ? (gpu && gpu.kind) : 'canvas2d'),
+      renderer: () => (gpu ? gpu.renderer : ''),
+      // Has the requested mode got everything it needs to draw a real frame?
+      ready: (m) => (m === 'spectrogram'
+        ? (gpu && gpu.canDraw()) || !!lastBitmap
+        : (gpu ? gpu.hasAudio : !!lastBitmap)),
+    },
   };
   current = api;
   return api;

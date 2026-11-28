@@ -30,6 +30,13 @@ http
     try {
       let p = normalize(join(ROOT, decodeURI(req.url.split('?')[0])));
       if (!p.startsWith(ROOT)) { res.writeHead(403); return res.end('forbidden'); }
+      // Bare clone, no npm install: the same runtime files are committed under
+      // vendor/, which is what build-site.mjs copies into node_modules/ for the
+      // published site. Falling back here means `npm run serve` — and the
+      // benchmark scripts that drive it — work without the private registry.
+      if (!(await stat(p).catch(() => null)) && p.startsWith(join(ROOT, 'node_modules'))) {
+        p = join(ROOT, 'vendor', p.slice(join(ROOT, 'node_modules').length));
+      }
       if ((await stat(p)).isDirectory()) p = join(p, 'index.html');
       const body = await readFile(p);
       res.writeHead(200, {

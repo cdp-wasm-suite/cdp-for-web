@@ -96,3 +96,9 @@ initOffline();
 // browsers without the API; safe here because startPatcher assigned __patch /
 // __cdpHost synchronously above. See src/core/webmcp.js.
 initWebmcp();
+
+// Waveform-editor render benchmark, behind a query flag so it costs nothing (not
+// even a fetch) in normal use. See src/viz/wfx-bench.js.
+if (new URLSearchParams(location.search).has('wfxbench')) {
+  import('../viz/wfx-bench.js').catch((e) => log('wfxbench: ' + e.message));
+}

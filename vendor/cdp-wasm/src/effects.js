@@ -30,8 +30,8 @@
 //   `setsChannels`/`outChans` — the effect defines its own output width (the
 //                        catalog test then asserts that width, not the source's).
 
-import { decodeAudio } from './wav.js';
-import { analyse, conformChannels, conformRate, noOutputError, requireOutput } from './effects/helpers.js';
+import { decodeAudio, wavFrameCount } from './wav.js';
+import { analyse, conformChannels, conformRate, noFramesError, noOutputError, requireFrames, requireOutput } from './effects/helpers.js';
 
 import abfpan from './effects/abfpan.js';
 import blur from './effects/blur.js';
@@ -353,7 +353,8 @@ function paramDefault(effect, name) {
 /**
  * Apply a catalog effect to a WAV byte array and return the processed WAV.
  * Handles spectral (pvoc) wrapping and mono-only programs (per-channel split),
- * preserving channel count for stereo/multichannel sources.
+ * preserving channel count for stereo/multichannel sources. Throws when the
+ * chain produces no output, or output containing no audio frames.
  *
  * @param {import('./index.js').CDP} cdp
  * @param {object} effect  an entry from EFFECTS
@@ -362,6 +363,26 @@ function paramDefault(effect, name) {
  * @returns {Promise<Uint8Array>}
  */
 export async function applyEffect(cdp, effect, values, srcWav, extra = {}) {
+  const result = await runEffect(cdp, effect, values, srcWav, extra);
+  // A chain can "succeed" — every program exits 0, every intermediate file
+  // non-empty — yet synthesise zero sample frames (e.g. stretch.time driven far
+  // below its declared minimum leaves pvoc synth a header-only WAV), so the
+  // finished result is checked for actual audio, not just bytes.
+  if (result && Array.isArray(result.outputs)) {
+    // Multi-output effects: drop header-only files the same way runEffect drops
+    // zero-length ones, and fail only when no file with audio remains.
+    const outputs = [];
+    const names = [];
+    result.outputs.forEach((b, i) => {
+      if (wavFrameCount(b) > 0) { outputs.push(b); names.push(result.names[i]); }
+    });
+    if (!outputs.length) throw noFramesError(effect.id);
+    return { outputs, names };
+  }
+  return requireFrames(result, effect.id);
+}
+
+async function runEffect(cdp, effect, values, srcWav, extra) {
   // Effects with a custom multi-step chain (e.g. pitch-data autotune) own their
   // whole processing path. (Breakpoint envelopes aren't threaded through these.)
   if (effect.pipeline) return effect.pipeline(cdp, srcWav, values);

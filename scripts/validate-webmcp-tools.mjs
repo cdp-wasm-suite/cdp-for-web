@@ -5,9 +5,14 @@
 import assert from 'node:assert/strict';
 import { TOOL_DEFS, NAME_MAX, DESC_MAX, PARAM_DESC_MAX } from '../src/core/webmcp-tools.js';
 
-const READ_TOOLS = new Set(['get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds']);
+const READ_TOOLS = new Set(['get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds', 'get_faust']);
 
-assert.equal(TOOL_DEFS.length, 14, 'expected 14 tools');
+const EXPECTED_TOOLS = [
+  'get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds',
+  'load_patch', 'add_node', 'connect', 'disconnect', 'delete_node', 'set_params',
+  'get_faust', 'set_faust', 'set_source', 'render', 'undo', 'arrange',
+];
+assert.equal(TOOL_DEFS.length, EXPECTED_TOOLS.length, `expected ${EXPECTED_TOOLS.length} tools`);
 
 const names = new Set();
 for (const t of TOOL_DEFS) {
@@ -34,5 +39,15 @@ for (const t of TOOL_DEFS) {
   if (READ_TOOLS.has(t.name)) assert.ok(t.annotations?.readOnlyHint, `${where}: read tool missing readOnlyHint`);
   else assert.ok(!t.annotations?.readOnlyHint, `${where}: mutating tool wrongly marked readOnlyHint`);
 }
+
+assert.deepEqual([...names], EXPECTED_TOOLS, 'tool list changed or a required tool is not exposed');
+const addNode = TOOL_DEFS.find((t) => t.name === 'add_node');
+assert.ok(addNode.inputSchema.properties.type.enum.includes('faust'), 'add_node must expose the faust type');
+assert.deepEqual(addNode.inputSchema.properties.faustKind.enum, ['generator', 'effect'], 'add_node must expose both Faust kinds');
+const setFaust = TOOL_DEFS.find((t) => t.name === 'set_faust');
+assert.ok(setFaust.inputSchema.properties.code, 'set_faust must accept source code');
+assert.ok(setFaust.inputSchema.properties.preset, 'set_faust must accept presets');
+assert.ok(setFaust.inputSchema.properties.compile, 'set_faust must trigger compilation');
+assert.ok(names.has('arrange'), 'arrange must be exposed');
 
 console.log(`webmcp tools: OK — ${TOOL_DEFS.length} definitions within budgets`);

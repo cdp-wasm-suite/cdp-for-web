@@ -5,6 +5,67 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-11-28
+
+### Changed
+- **The engine is now cdp-wasm 0.6.0** (from 0.5.3), which fixes two things that
+  reach the browser directly. Renders no longer die in recent Chrome: on V8
+  ~150+ a grown WASM heap is exposed as a resizable `ArrayBuffer`, which
+  `TextDecoder.decode()` refuses, so any program printing a stdout line longer
+  than 16 bytes — brassage's progress output, for one — threw once the heap had
+  grown. And an effect whose parameters make CDP write a header-only WAV now
+  fails instead of reporting a successful render of nothing.
+- **The full-screen waveform/spectrum editor now renders on the GPU.** Zooming
+  and panning were slow on high-DPI screens — worst on Windows — for a
+  structural reason: the spectrogram was drawn one device pixel at a time in
+  JavaScript, so its cost scaled with the square of the device pixel ratio (at
+  dpr 2 on a 4K panel, ~15 million iterations and a ~59 MB buffer fill for every
+  frame), and each of those frames then crossed the worker boundary as a
+  full-resolution image. The waveform and spectrogram lanes are now drawn by a
+  WebGL2 fragment shader from data that was already cached and does not change
+  as you zoom (the min/max peak pyramid and the STFT magnitudes), so a zoom or
+  pan frame costs a handful of uniforms instead of a full repaint, and the cost
+  no longer grows with the display's pixel ratio. The one visible consequence is
+  an improvement: the zoom preview is now the real thing, rather than the
+  previous frame stretched to fit. Otherwise the picture is deliberately
+  identical — the shaders are ports of the same maths, fed the same
+  frequency-axis table and the same ordered-dither matrix on the same column
+  grid, and `scripts/wfx-visual-diff.mjs` checks the two renderers against each
+  other. Measured per-frame script work, which is the part that does not depend
+  on the graphics card: 51.9 ms → 0.4 ms at dpr 1, 147.4 ms → 0.4 ms at dpr 2
+  and 263.1 ms → 0.3 ms at dpr 3 (1600×900 CSS stage). Only the first of each
+  pair grows with the pixel ratio.
+- **Interaction paints are coalesced to one per animation frame.** A wheel burst
+  or a drag used to run a full repaint per event, on both threads.
+- The 3-D waterfall is unchanged and still renders in the worker: it is a few
+  thousand vectors, and was never the bottleneck.
+
+### Added
+- **Full Faust control through WebMCP.** `add_node` now creates Faust generator
+  or effect devices; the new `get_faust` tool returns their exact source and
+  valid preset ids; and `set_faust` replaces source, loads presets, or triggers
+  compilation. Programmatic compilation uses the same visible editor/error and
+  dynamic-port rebuild paths as the UI, and waits safely for the automatic
+  initial compile. The WebMCP validation now pins these capabilities and the
+  existing `arrange` tool so none can silently disappear from registration.
+- **A 15th WebMCP tool, `arrange`.** Nodes added by `add_node` cascade into an
+  overlapping pile in the corner, which matters here in a way it wouldn't for a
+  headless API: the human is watching the same canvas the agent is building on.
+  `arrange` runs the same clean-up as Edit ▸ Arrange nodes (⌘/Ctrl+L) — tidy
+  left-to-right layout, scrolled into view — so an agent can call it after
+  building or reshaping a patch. Cosmetic only: it moves node windows and never
+  touches nodes, cables or audio.
+- `scripts/bench-waveform.mjs` — headless zoom/pan benchmark across device pixel
+  ratios, GPU vs CPU, with no dependencies (it drives Chromium over a CDP pipe).
+  The same benchmark runs in any browser via `?wfxbench=1`, which is the way to
+  get a real number on the machine that feels slow.
+- `scripts/wfx-visual-diff.mjs` — compares the two renderers by ink density per
+  8×8 tile, the grain the 1-bit dither actually encodes.
+- `?wfxgpu=0` (and `localStorage['cdp-web-wfx-gpu'] = '0'`, and
+  `window.CDP_DISABLE_WFX_GPU` for host WebViews) forces the previous CPU
+  renderer, which is kept intact and is also what runs automatically when WebGL2
+  is unavailable, is software-rasterised, or the context is lost.
+
 ## [0.5.4] - 2026-08-11
 
 ### Removed

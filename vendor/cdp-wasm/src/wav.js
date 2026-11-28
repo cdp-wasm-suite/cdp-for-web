@@ -98,6 +98,31 @@ export function floatWavIsSane(bytes, limit = 100) {
 }
 
 /**
+ * Frame count of a WAV file, read from the header alone — no sample decoding,
+ * no allocation. Returns 0 for anything that doesn't parse as a WAV, so a
+ * positive result always means real sample frames are present.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number}
+ */
+export function wavFrameCount(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.byteLength < 12 || str(dv, 0, 4) !== 'RIFF' || str(dv, 8, 4) !== 'WAVE') return 0;
+  let blockAlign = 0;
+  let dataLength = 0;
+  let pos = 12;
+  while (pos + 8 <= dv.byteLength) {
+    const id = str(dv, pos, 4);
+    const size = dv.getUint32(pos + 4, true);
+    const body = pos + 8;
+    if (id === 'fmt ') blockAlign = dv.getUint16(body + 12, true);
+    else if (id === 'data') dataLength = Math.min(size, dv.byteLength - body);
+    pos = body + size + (size & 1);
+  }
+  return blockAlign > 0 ? Math.floor(dataLength / blockAlign) : 0;
+}
+
+/**
  * Encode planar float channel data into a 32-bit float WAV file.
  * @param {{sampleRate:number, channelData:Float32Array[]}} audio
  * @returns {Uint8Array}

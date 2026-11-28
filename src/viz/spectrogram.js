@@ -112,8 +112,7 @@ export function renderSpectrogramLane(data, W, dTop, dBot, spec, vp, nyquist, sc
   }
   // Per row, the bin range it covers — averaged (mean dB) to smooth, capped so an
   // extremely zoomed-out frequency axis stays cheap.
-  const loB = new Int32Array(laneH), hiB = new Int32Array(laneH);
-  for (let r = 0; r < laneH; r++) binRange(scale, r, laneH, nyquist, binHz, nBins, loB, hiB);
+  const { loB, hiB } = rowBinTable(scale, laneH, nyquist, binHz, nBins);
   for (let py = dTop; py < dBot; py++) {
     const r = py - dTop, lo = loB[r], hi = hiB[r], span = hi - lo + 1;
     const brow = (py & 7) * 8;
@@ -128,13 +127,63 @@ export function renderSpectrogramLane(data, W, dTop, dBot, spec, vp, nyquist, sc
   }
 }
 
-// Bin span covered by lane row r (0 = top/Nyquist), clamped + capped to 8 bins.
-function binRange(scale, r, laneH, nyquist, binHz, nBins, loB, hiB) {
-  const f0 = fracToFreq(scale, Math.max(0, 1 - (r + 1) / laneH), nyquist);
-  const f1 = fracToFreq(scale, Math.min(1, 1 - r / laneH), nyquist);
-  let lo = Math.round(Math.min(f0, f1) / binHz);
-  let hi = Math.round(Math.max(f0, f1) / binHz);
-  if (hi - lo > 8) { const c = (lo + hi) >> 1; lo = c; hi = c; }
-  loB[r] = lo < 0 ? 0 : lo >= nBins ? nBins - 1 : lo;
-  hiB[r] = hi < 0 ? 0 : hi >= nBins ? nBins - 1 : hi;
+// The bin span every lane row covers (row 0 = top = Nyquist), clamped + capped to
+// 8 bins. Shared with the GPU renderer, which uploads this table verbatim rather
+// than re-deriving the frequency mapping in GLSL: the axis labels the editor
+// draws register against `freqToFrac`, and a shader's own pow/log — driver
+// approximations, at that — could put the ink half a row off the tick it belongs
+// to. One table, both paths, no drift.
+export function rowBinTable(scale, laneH, nyquist, binHz, nBins) {
+  const loB = new Int32Array(laneH), hiB = new Int32Array(laneH);
+  for (let r = 0; r < laneH; r++) {
+    const f0 = fracToFreq(scale, Math.max(0, 1 - (r + 1) / laneH), nyquist);
+    const f1 = fracToFreq(scale, Math.min(1, 1 - r / laneH), nyquist);
+    let lo = Math.round(Math.min(f0, f1) / binHz);
+    let hi = Math.round(Math.max(f0, f1) / binHz);
+    if (hi - lo > 8) { const c = (lo + hi) >> 1; lo = c; hi = c; }
+    loB[r] = lo < 0 ? 0 : lo >= nBins ? nBins - 1 : lo;
+    hiB[r] = hi < 0 ? 0 : hi >= nBins ? nBins - 1 : hi;
+  }
+  return { loB, hiB };
+}
+
+// Pack the dB magnitudes for upload as a half-float (R16F) texture: normalised
+// into [0,1] across QUANT_SPAN_DB below the spectrogram's peak, which is wider
+// than the largest dB range the UI offers (100 dB), so nothing visible is
+// clipped. Half-float rather than 8-bit because the 1-bit dither compares the
+// normalised value against Bayer thresholds spaced 1/64 apart — 8-bit steps land
+// close enough to those thresholds to flip the odd pixel, and the whole point of
+// keeping the CPU path is that the two renderers can be diffed.
+export const QUANT_SPAN_DB = 120;
+
+const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
+// float32 → IEEE half. Inputs here are finite and in [0,1], so the subnormal and
+// overflow branches exist only to keep the helper honest if that ever changes.
+function toHalf(v) {
+  f32[0] = v;
+  const x = u32[0];
+  const sign = (x >>> 16) & 0x8000;
+  let exp = (x >>> 23) & 0xff;
+  let man = x & 0x7fffff;
+  if (exp === 0xff) return sign | 0x7c00 | (man ? 0x200 : 0);
+  exp = exp - 127 + 15;
+  if (exp >= 0x1f) return sign | 0x7c00;
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    man |= 0x800000;
+    return sign | (man >> (14 - exp));
+  }
+  return sign | (exp << 10) | (man >> 13);
+}
+
+export function quantiseSpectrogram(spec, spanDb = QUANT_SPAN_DB) {
+  const { mags, maxDb } = spec;
+  const floorDb = maxDb - spanDb;
+  const inv = 1 / spanDb;
+  const out = new Uint16Array(mags.length);
+  for (let i = 0; i < mags.length; i++) {
+    let v = (mags[i] - floorDb) * inv;
+    out[i] = toHalf(v < 0 ? 0 : v > 1 ? 1 : v);
+  }
+  return { quant: out, quantFloor: floorDb, quantSpan: spanDb };
 }

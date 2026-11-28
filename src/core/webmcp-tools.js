@@ -93,13 +93,14 @@ export const TOOL_DEFS = [
   {
     name: 'add_node',
     title: 'Add a node',
-    description: "Add one node to the patch: type 'transform' with an effectId or 'generator' with a genId (ids from search_effects), or a plain 'source', 'output', 'pvocAnalyse', 'pvocResynth', 'pick' or 'gather'. The node appears on the canvas unconnected — cable it with connect. Returns the new node's id, ports and parameters.",
+    description: "Add one node to the patch: a catalog 'transform'/'generator', a 'faust' device with faustKind 'generator' or 'effect', or a plain source/output/PVOC/control node. The node appears unconnected — cable it with connect. Faust waits for its initial compile. Returns the id, ports and parameters.",
     inputSchema: {
       type: 'object',
       properties: {
-        type: { type: 'string', enum: ['transform', 'generator', 'source', 'output', 'pvocAnalyse', 'pvocResynth', 'pick', 'gather'], description: 'Kind of node to add' },
+        type: { type: 'string', enum: ['transform', 'generator', 'faust', 'source', 'output', 'pvocAnalyse', 'pvocResynth', 'pick', 'gather'], description: 'Kind of node to add' },
         effectId: { type: 'string', description: "Catalog effect id (type 'transform' only)" },
         genId: { type: 'string', description: "Catalog generator id (type 'generator' only)" },
+        faustKind: { type: 'string', enum: ['generator', 'effect'], description: "Initial preset family for type 'faust'; required for Faust only" },
       },
       required: ['type'],
     },
@@ -163,6 +164,31 @@ export const TOOL_DEFS = [
     },
   },
   {
+    name: 'get_faust',
+    title: 'Get Faust source and presets',
+    description: "Inspect Faust devices. With a node id, returns its exact editable Faust source and the preset ids valid for that device's generator/effect family. Without an id, lists every Faust node and its presets. Use before replacing code or loading a preset with set_faust.",
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Faust node id; omit to list all Faust nodes and preset ids' } },
+    },
+    annotations: READ_UNTRUSTED,
+  },
+  {
+    name: 'set_faust',
+    title: 'Edit or compile Faust',
+    description: "Edit a Faust node: replace its complete source with code, load a built-in preset by id, and/or compile the current source. code and preset are mutually exclusive. Edits are left uncompiled unless compile:true, so source can be staged and compiled separately; compile errors are returned without losing the source.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: nodeId('to edit or compile'),
+        code: { type: 'string', description: 'Complete replacement Faust source; mutually exclusive with preset' },
+        preset: { type: 'string', description: 'Built-in preset id from get_faust; mutually exclusive with code' },
+        compile: { type: 'boolean', description: 'Compile after editing, or compile the current source by itself (default false)' },
+      },
+      required: ['id'],
+    },
+  },
+  {
     name: 'set_source',
     title: 'Load audio into a Source',
     description: "Load audio into a Source node: a demo sound name from list_sounds (e.g. 'marimba'), a stored WAV key, or a WAV file URL to fetch (its server must allow CORS). Targets the first empty Source node unless node names one. Returns the loaded audio's duration, channels and sample rate.",
@@ -196,5 +222,11 @@ export const TOOL_DEFS = [
         redo: { type: 'boolean', description: 'Redo instead of undo (default false)' },
       },
     },
+  },
+  {
+    name: 'arrange',
+    title: 'Arrange nodes',
+    description: "Lay the canvas out as a tidy left-to-right graph and scroll it into view — the same clean-up as Edit ▸ Arrange nodes (⌘/Ctrl+L). Nodes added by add_node cascade into an overlapping pile in the corner, so call this after building or reshaping a patch: the human is looking at the same canvas. Cosmetic only — moves node windows, never changes nodes, cables or audio.",
+    inputSchema: { type: 'object', properties: {} },
   },
 ];

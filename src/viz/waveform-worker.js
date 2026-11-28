@@ -10,7 +10,7 @@
 // (and two stacked canvases) paint blank.
 import { laneRect, ampToY, samplesPerPixel } from '../ui/viewport.js';
 import { buildPyramid, peaksForViewport, samplesForViewport, sincReconstruct } from './peaks.js';
-import { buildSpectrogram, renderSpectrogramLane } from './spectrogram.js';
+import { buildSpectrogram, renderSpectrogramLane, quantiseSpectrogram } from './spectrogram.js';
 import { renderWaterfall } from './waterfall.js';
 
 let surface = null;       // OffscreenCanvas the worker renders into
@@ -45,6 +45,12 @@ function setTheme(ink, paper) {
 let sampleRate = 44100, totalSamples = 0;
 let viewport = null;
 let pending = 0;
+// When the main thread is drawing the flat views on the GPU it owns every frame,
+// so rendering here would be pure waste — a full device-resolution repaint whose
+// pixels are thrown away. The worker stays loaded (it still builds the pyramids
+// and the STFT, answers hover queries, and renders the 3D waterfall, which has no
+// GPU path) and resumes shipping frames the moment the GPU path bows out.
+let suspended = false;
 
 // Below this many samples/pixel, draw individual samples (line, plus dots once
 // they are far enough apart) instead of min/max bars.
@@ -56,6 +62,7 @@ const DOT_SPACING_PX = 7;
 // coalescer — it batches a burst of messages within the same task.
 function schedule() {
   if (pending || !ctx) return;
+  if (suspended && mode !== 'waterfall') return;
   pending = setTimeout(() => { pending = 0; render(); }, 0);
 }
 
@@ -203,7 +210,12 @@ self.onmessage = (e) => {
       numChannels = m.numChannels;
       pyramids = channels.map((ch) => buildPyramid(ch));
       specs = [];   // rebuilt lazily on first spectrogram render
-      postMessage({ type: 'loaded' });
+      // Hand the pyramid to the main thread as a COPY (structured clone, no
+      // transfer list): the GPU renderer reads it every frame to build its
+      // per-column min/max, and the worker still needs its own for the fallback
+      // path and for a WebGL context loss mid-session. It is ~0.33 bytes per
+      // sample per channel, so the duplicate is cheap.
+      postMessage({ type: 'loaded', pyramids });
       schedule();
       break;
     case 'setMode':
@@ -221,7 +233,32 @@ self.onmessage = (e) => {
     case 'setStft':
       stft = { fftSize: m.fftSize, hop: m.hop, window: m.window };
       specs = [];   // invalidate the STFT cache → rebuilt on next spectral render
+      postMessage({ type: 'specStale' });
       schedule();
+      break;
+    case 'suspend':
+      suspended = !!m.on;
+      if (!suspended) schedule();   // the GPU path bowed out; resume shipping frames
+      break;
+    case 'requestSpec':
+      // The GPU renderer's copy of the STFT. Built here because the analysis is a
+      // multi-second scan on a long file and has no business on the main thread;
+      // shipped quantised (see quantiseSpectrogram) and transferred, so the main
+      // thread can upload it and let go without ever holding a second full-size
+      // Float32 copy. The worker keeps `specs` for the waterfall, the hover
+      // readout and the fallback renderer.
+      if (ensureSpecs()) {
+        // nFrames/nBins/hop are shared (every channel is the same length), but
+        // maxDb is per channel — the CPU renderer scales each lane against its
+        // own peak, and the GPU must too or a quiet channel would darken.
+        const lanes = specs.map((sp) => ({ ...quantiseSpectrogram(sp), maxDb: sp.maxDb }));
+        const s0 = specs[0];
+        postMessage({
+          type: 'spec',
+          meta: { nFrames: s0.nFrames, nBins: s0.nBins, hop: s0.hop },
+          lanes,
+        }, lanes.map((l) => l.quant.buffer));
+      }
       break;
     case 'setRange':
       dynRange = m.db;

@@ -1573,8 +1573,27 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // The working set for a command: the multi-selection, else the single focused node.
   const effectiveSelection = () => (selection.size ? [...selection] : (focusedId ? [focusedId] : []));
 
-  // Bring a window to the front, un-shade (maximise) it, and focus it — used by
-  // the View menu to surface a window that may be buried or rolled up.
+  // Pan (and, where needed, zoom) so a window sits centred in the viewport.
+  // Keeps the current zoom when the window already reads well at it: zooms in
+  // only as far as natural size when the view is zoomed far out, and out just
+  // enough to fit when the window overflows the viewport.
+  function centerOnNode(n) {
+    if (!n.el) return;
+    const pad = 40;   // canvas-unit breathing room, matching zoomToFit
+    const w = n.el.offsetWidth, h = n.el.offsetHeight;
+    const fit = Math.min(desktop.clientWidth / (w + pad * 2), desktop.clientHeight / (h + pad * 2));
+    const z = clamp(clamp(zoom, Math.min(1, fit), fit), ZMIN, ZMAX);
+    if (z !== zoom) setZoom(z);
+    desktop.scrollTo({
+      left: (n.x + w / 2) * zoom - desktop.clientWidth / 2,
+      top: (n.y + h / 2) * zoom - desktop.clientHeight / 2,
+      behavior: 'smooth',
+    });
+  }
+
+  // Bring a window to the front, un-shade (maximise) it, focus it, and pan the
+  // viewport so it's centred — used by the View menu to surface a window that
+  // may be buried, rolled up, or off-screen.
   function revealNode(n) {
     n.el.style.zIndex = ++zTop;
     if (n.el.classList.contains('shaded')) {
@@ -1585,6 +1604,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       persist();
     }
     setFocus(n.id);
+    centerOnNode(n);
   }
 
   // Delete a window — but always confirm first (it drops the window's cables too),
@@ -2315,13 +2335,21 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       } finally { previewing = false; }
     };
 
-    let compiling = false;
+    let compilePromise = null, compiledCode = null, compiledSpec = null;
     // opts.play: audition the freshly generated audio (code editor Cmd/Ctrl+Enter).
     const recompile = async (opts = {}) => {
-      if (compiling) return; compiling = true;
+      // A Faust node compiles once immediately after it is spawned. A
+      // programmatic edit can arrive while that initial compile is still in
+      // flight, so wait for it and then compile again only if the source has
+      // changed. This also coalesces repeated clicks on Compile.
+      if (compilePromise) {
+        await compilePromise;
+        if (compiledCode === n.code && compiledSpec) return { ok: true, spec: compiledSpec };
+      }
+      const source = n.code;
       compileBtn.textContent = 'Compiling…'; compileBtn.disabled = true; errorBox.hidden = true;
-      try {
-        const spec = await compileFaust(n.code);
+      compilePromise = (async () => { try {
+        const spec = await compileFaust(source);
         const names = new Set(spec.params.map((p) => p.name));
         // drop cables to ports the new DSP no longer has (audio inputs + params)
         const newIns = audioInPorts(spec.nSources);
@@ -2347,14 +2375,43 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
           // With the editor up, re-render the input chain through the new DSP.
           if (isCodeEditorOpen(n.id)) previewEffect(opts);
         }
+        compiledCode = source; compiledSpec = spec;
+        return { ok: true, spec };
       } catch (e) {
         errorBox.textContent = e.message; errorBox.hidden = false; logError('Faust: ' + e.message);
         setCodeEditorErrors(n.id, e.message);
-      } finally { compileBtn.textContent = 'Compile'; compileBtn.disabled = false; compiling = false; }
+        return { ok: false, error: e };
+      } finally { compileBtn.textContent = 'Compile'; compileBtn.disabled = false; }
+      })();
+      const current = compilePromise;
+      try { return await current; }
+      finally { if (compilePromise === current) compilePromise = null; }
     };
     compileBtn.onclick = () => recompile();
-    const applyPreset = (p) => { n.code = p.code; refreshCodeEditor(n.id, p.code); recompile(); };
+    const setFaustCode = (code) => {
+      if (typeof code !== 'string') throw new Error('Faust source code must be a string');
+      n.code = code; refreshCodeEditor(n.id, code); markStale(); markDirty();
+      return code;
+    };
+    const applyPreset = (p) => { setFaustCode(p.code); return recompile(); };
     sel.onchange = () => { const p = presets.find((x) => x.id === sel.value); sel.value = ''; if (p) applyPreset(p); };
+
+    // Programmatic Faust surface used by WebMCP. Keep these operations on the
+    // live node so they share the editor, stale state, compile errors and
+    // dynamic-port rebuild path with the visible controls.
+    n.faustPresets = presets.map(({ id, label }) => ({ id, label }));
+    n.setFaustCode = setFaustCode;
+    n.setFaustPreset = (id) => {
+      const p = presets.find((x) => x.id === id);
+      if (!p) throw new Error(`no ${kind} Faust preset '${id}' — choose: ${presets.map((x) => x.id).join(', ')}`);
+      setFaustCode(p.code);
+      return p;
+    };
+    n.compileFaust = async () => {
+      const result = await recompile();
+      if (!result.ok) throw result.error;
+      return result.spec;
+    };
 
     makeWindow(n, kind === 'generator' ? 'Faust generator' : 'Faust effect', body,
       { help: () => Promise.resolve(FAUST_HELP), dragOut: { getWav: () => n.wav, getName: () => n.name || 'faust' } });
@@ -2367,7 +2424,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       drawWaveCache(wave, n.waveCache);
     }
     if (init?.stale) markStale();
-    recompile({ restoring: !!init });    // compile loaded code for dynamic I/O; keep its cached audio
+    n.faustReady = recompile({ restoring: !!init });    // compile loaded code for dynamic I/O; keep its cached audio
     return n;
   }
 
@@ -4284,6 +4341,24 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       if (!ta) throw new Error(`node ${id} has no data text box`);
       ta.value = text;
       ta.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    setFaustCode: (id, code) => {
+      const n = node(id);
+      if (!n) throw new Error(`no node '${id}'`);
+      if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
+      return n.setFaustCode(code);
+    },
+    setFaustPreset: (id, preset) => {
+      const n = node(id);
+      if (!n) throw new Error(`no node '${id}'`);
+      if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
+      return n.setFaustPreset(preset);
+    },
+    compileFaust: async (id) => {
+      const n = node(id);
+      if (!n) throw new Error(`no node '${id}'`);
+      if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
+      return await n.compileFaust();
     },
     newPatch,
     reveal: (id) => { const n = node(id); if (n) revealNode(n); },

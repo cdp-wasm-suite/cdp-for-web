@@ -25,23 +25,42 @@ npx serve dist/pages # or any static file server
 
 ### Development
 
-`npm run serve` runs the app in place with a live dev server. It reads from
-`node_modules/`, so it needs `npm install` first — which requires the sibling
-`file:` package `../cdp-wasm` checked out alongside this repo, and a GitHub
-Packages read token for `@cdp-wasm-suite/cdp-sampler` (see `.npmrc`).
+`npm run serve` runs the app in place with a live dev server. It prefers
+`node_modules/` and falls back to the committed `vendor/` snapshot, so it works
+on a bare clone; `npm install` gets you live sibling packages instead, which
+requires `../cdp-wasm` checked out alongside this repo and a GitHub Packages
+read token for `@cdp-wasm-suite/cdp-sampler` (see `.npmrc`).
 
 ```sh
-npm install
 npm run serve # http://localhost:8000/  (pass a port: node serve.mjs 3000)
 ```
 
+### Waveform editor rendering
+
+The full-screen editor draws its waveform and spectrogram with WebGL2
+(`src/viz/gpu/`), falling back to the Canvas2D worker renderer
+(`src/viz/waveform-worker.js`) when WebGL2 is unavailable, software-rasterised
+or lost. `?wfxgpu=0` forces the fallback; so do
+`localStorage['cdp-web-wfx-gpu'] = '0'` and `window.CDP_DISABLE_WFX_GPU`, the
+latter for host WebViews that cannot pass a query string.
+
+```sh
+node scripts/bench-waveform.mjs    # zoom/pan frame times, GPU vs Canvas2D, dpr 1/2/3
+node scripts/wfx-visual-diff.mjs   # checks the two renderers still agree
+```
+
+Both drive Chromium over a CDP pipe and need no dependencies. `?wfxbench=1`
+runs the same benchmark in any browser, which is the way to get a number on a
+machine that actually feels slow.
+
 ## Web MCP
 
-The app registers 14 [WebMCP](https://github.com/webmachinelearning/webmcp)
+The app registers 17 [WebMCP](https://github.com/webmachinelearning/webmcp)
 tools on `document.modelContext`, so a browser-side AI agent can co-author the
 patch with you on the same live canvas: inspect the graph and the ~250-effect
-catalog, add/cable/edit nodes incrementally, load audio and render — while you
-watch, tweak and undo. See `src/core/webmcp-tools.js` for the tool list.
+catalog, add/cable/edit nodes incrementally, author and compile Faust, arrange
+the canvas, load audio and render — while you watch, tweak and undo. See
+`src/core/webmcp-tools.js` for the tool list.
 
 Status: behind `chrome://flags/#enable-webmcp-testing` (Chrome 146+); a Chrome
 origin trial runs from 149 (token placeholder in `index.html`); expected to
@@ -110,4 +129,3 @@ from carry their own terms — see `fonts/atari-st-LICENSE.txt` and
 [composersdesktop.com](https://www.composersdesktop.com/).
 
 [`EXCEPTIONS.md`](EXCEPTIONS.md) records the standing grants made on that basis.
-
