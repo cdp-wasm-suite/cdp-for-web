@@ -1,0 +1,6 @@
+{
+  "name": "csound-wasm",
+  "version": "4.1.2-beta",
+  "description": "Csound 7 for WebAssembly (CsoundAudioProcessor.js only), vendored from https://github.com/gogins/csound-wasm/tree/a1a91d6f584fe3077596122d58bb631028e82b63",
+  "license": "LGPL-2.1-or-later"
+}

@@ -24,17 +24,66 @@ const H = () => window.__cdpHost;
 const fmt = (v) => typeof v === 'number' && !Number.isInteger(v) ? +v.toFixed(4) : v;
 const vals = (state) => Object.entries(state?.values || {}).map(([k, v]) => `${k}=${fmt(v)}`).join(', ');
 
+// The code devices (Faust / Csound): one implementation behind get_/set_<lang>.
+const CODE = {
+  faust: { name: 'Faust', addHint: "add_node {type:'faust', faustKind:'generator'|'effect'}" },
+  csound: { name: 'Csound', addHint: "add_node {type:'csound', csoundKind:'generator'|'effect'}" },
+};
+const presetList = (n) => n.codePresets.map((p) => `${p.id} (${p.label})`).join(', ');
+
+function getCode(lang, id) {
+  const L = CODE[lang];
+  const nodes = P().nodes().filter((n) => n.type === lang);
+  if (!id) {
+    if (!nodes.length) return text(`no ${L.name} nodes — add one with ${L.addHint}`);
+    return text(nodes.map((n) => `${n.id} — ${n.codeKind}; presets: ${presetList(n)}`).join('\n'));
+  }
+  const n = getNode(id);
+  if (n.type !== lang) throw new Error(`node '${id}' is not a ${L.name} node`);
+  return text([
+    `${n.id} — ${L.name} ${n.codeKind}`,
+    `presets: ${presetList(n)}`,
+    'source:',
+    n.code,
+  ].join('\n'));
+}
+
+async function setCode(lang, { id, code, preset, compile = false } = {}) {
+  const L = CODE[lang];
+  const n = getNode(id);
+  if (n.type !== lang) throw new Error(`node '${id}' is not a ${L.name} node`);
+  if (code != null && preset != null) throw new Error('pass code or preset, not both');
+  if (code == null && preset == null && !compile) throw new Error('nothing to do — pass code, preset and/or compile:true');
+  const lines = [];
+  if (code != null) {
+    P().setCode(id, code, lang);
+    lines.push(`source replaced (${code.length} chars)`);
+  } else if (preset != null) {
+    const p = await P().setCodePreset(id, preset, lang);
+    lines.push(`preset loaded: ${p.id} (${p.label})`);
+  }
+  if (compile) {
+    const spec = await P().compileCode(id, lang);
+    const io = spec.nSources === 0 ? 'generator' : `effect, ${spec.nSources} input cable(s)`;
+    lines.push(`compiled: ${io}, ${spec.nOut} out channel(s), ${spec.params.length} parameter(s)${spec.params.length ? ': ' + spec.params.map((p) => p.name).join(', ') : ''}`);
+  } else lines.push('not compiled — call again with compile:true when the source is ready');
+  return text(`${id}:\n  ` + lines.join('\n  '));
+}
+
 // What a node is, on one line: id, kind, what fills the kind in (effect id,
 // generator id, loaded file…), then its current parameter values.
 function nodeLine(n) {
   let what = n.type;
   if (n.type === 'transform') what = `transform ${n.effectId}`;
   else if (n.type === 'generator') what = `generator ${n.genId}`;
-  else if (n.type === 'faust') what = `faust ${n.faustKind || ''}`.trim();
+  else if (n.type === 'faust' || n.type === 'csound') what = `${n.type} ${n.codeKind || ''}`.trim();
   else if (n.type === 'source') what = `source${n.source?.name ? ` "${n.source.name}"` : ' (empty)'}`;
+  else if (n.type === 'inlet' || n.type === 'outlet') what = `${n.type} ${n.io?.name} (${n.io?.kind})`;
   const label = n.name ? ` "${n.name}"` : '';
+  // A node inside a sub-patcher can only be cabled to others inside the same one.
+  const where = n.parent ? ` [inside ${n.parent}]` : '';
   const v = vals(n.state);
-  return `${n.id} ${what}${label}${v ? ` — ${v}` : ''}`;
+  return `${n.id} ${what}${label}${where}${v ? ` — ${v}` : ''}`;
 }
 
 function patchSummary() {
@@ -134,7 +183,7 @@ const EXEC = {
     }
     const ports = [
       ...(n.inPorts || []).map((p) => `in ${p.name} (${p.kind})`),
-      ...(n.outPort ? [`out ${n.outPort.name} (${n.outPort.kind})`] : []),
+      ...(n.outPorts || (n.outPort ? [n.outPort] : [])).map((p) => `out ${p.name} (${p.kind})`),
       ...(n.paramPorts || []).map((p) => `in ${p.name} (${p.kind})`),
     ];
     if (ports.length) lines.push('ports: ' + ports.join('; '));
@@ -213,7 +262,7 @@ const EXEC = {
     return text('patch loaded\n' + patchSummary());
   },
 
-  async add_node({ type, effectId, genId, faustKind } = {}) {
+  async add_node({ type, effectId, genId, faustKind, csoundKind } = {}) {
     let spec;
     if (type === 'transform') {
       if (!byId[effectId]) throw new Error(`no effect '${effectId}' — find ids with search_effects`);
@@ -224,14 +273,17 @@ const EXEC = {
     } else if (type === 'faust') {
       if (!['generator', 'effect'].includes(faustKind)) throw new Error("a Faust node needs faustKind:'generator' or faustKind:'effect'");
       spec = { type, faust: { kind: faustKind } };
+    } else if (type === 'csound') {
+      if (!['generator', 'effect'].includes(csoundKind)) throw new Error("a Csound node needs csoundKind:'generator' or csoundKind:'effect'");
+      spec = { type, csound: { kind: csoundKind } };
     } else spec = { type };
     const n = P().addNode(spec);
-    if (n.faustReady) {
-      const result = await n.faustReady;
-      if (!result?.ok) throw result?.error || new Error('initial Faust compile failed');
+    if (n.codeReady) {
+      const result = await n.codeReady;
+      if (!result?.ok) throw result?.error || new Error(`initial ${CODE[n.type].name} compile failed`);
     }
     const defs = P().paramDefs(n.id);
-    const ports = [...(n.inPorts || []).map((p) => `${p.name}(${p.kind})`), ...(n.outPort ? [`${n.outPort.name}(${n.outPort.kind}) out`] : [])];
+    const ports = [...(n.inPorts || []).map((p) => `${p.name}(${p.kind})`), ...(n.outPorts || (n.outPort ? [n.outPort] : [])).map((p) => `${p.name}(${p.kind}) out`)];
     return text(`added ${nodeLine(n)}\nports: ${ports.join(', ') || 'none'}${defs.length ? `\nparams: ${defs.map((d) => d.name).join(', ')}` : ''}`);
   },
 
@@ -270,41 +322,10 @@ const EXEC = {
     return text(`${n.id}:\n` + lines.map((l) => '  ' + l).join('\n'));
   },
 
-  async get_faust({ id } = {}) {
-    const faustNodes = P().nodes().filter((n) => n.type === 'faust');
-    if (!id) {
-      if (!faustNodes.length) return text("no Faust nodes — add one with add_node {type:'faust', faustKind:'generator'|'effect'}");
-      return text(faustNodes.map((n) => `${n.id} — ${n.faustKind}; presets: ${n.faustPresets.map((p) => `${p.id} (${p.label})`).join(', ')}`).join('\n'));
-    }
-    const n = getNode(id);
-    if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
-    return text([
-      `${n.id} — Faust ${n.faustKind}`,
-      `presets: ${n.faustPresets.map((p) => `${p.id} (${p.label})`).join(', ')}`,
-      'source:',
-      n.code,
-    ].join('\n'));
-  },
-
-  async set_faust({ id, code, preset, compile = false } = {}) {
-    const n = getNode(id);
-    if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
-    if (code != null && preset != null) throw new Error('pass code or preset, not both');
-    if (code == null && preset == null && !compile) throw new Error('nothing to do — pass code, preset and/or compile:true');
-    const lines = [];
-    if (code != null) {
-      P().setFaustCode(id, code);
-      lines.push(`source replaced (${code.length} chars)`);
-    } else if (preset != null) {
-      const p = P().setFaustPreset(id, preset);
-      lines.push(`preset loaded: ${p.id} (${p.label})`);
-    }
-    if (compile) {
-      const spec = await P().compileFaust(id);
-      lines.push(`compiled: ${spec.nIn} in, ${spec.nOut} out, ${spec.params.length} parameter(s)`);
-    } else lines.push('not compiled — call again with compile:true when the source is ready');
-    return text(`${id}:\n  ` + lines.join('\n  '));
-  },
+  async get_faust({ id } = {}) { return getCode('faust', id); },
+  async set_faust(args = {}) { return setCode('faust', args); },
+  async get_csound({ id } = {}) { return getCode('csound', id); },
+  async set_csound(args = {}) { return setCode('csound', args); },
 
   async set_source({ sound, node } = {}) {
     await waitForCdp();   // decoding the fetched audio needs the engine's helpers

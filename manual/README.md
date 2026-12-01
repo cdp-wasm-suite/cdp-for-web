@@ -17,7 +17,7 @@ possible to use the raw cdp programs too.
 1. **Add a process.** Use the menus (or double-click the empty desktop to
    search) to drop a process onto the desktop. There are three families:
    sound **effects**, **generators** that make sound from nothing, and **Faust**
-   devices you can program yourself.
+   and **Csound** devices you can program yourself.
 2. **Give it a sound.** Drop an audio file from your computer anywhere on the
    desktop (it becomes a Source window), use a Source's **Choose file…** /
    **URL…** buttons, or start from a generator. Cables carry audio from one
@@ -38,6 +38,10 @@ possible to use the raw cdp programs too.
   audio from scratch.
 - **[Faust nodes](faust.md)** — write your own DSP (or start from a preset) and
   run it right in the graph.
+- **[Csound nodes](csound.md)** — script sounds, scores and effects in Csound
+  and render them to a file in the graph.
+- **[Spatial audio (SAF)](spatial.md)** — binaural and loudspeaker panning,
+  ambisonics, a room simulator and a convolver.
 - **[Concepts guide](guide/)** — a few ideas that pay off across many
   processes: time-varying parameters, spectral (phase-vocoder) effects, and how
   stereo is handled.

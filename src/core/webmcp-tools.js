@@ -93,14 +93,15 @@ export const TOOL_DEFS = [
   {
     name: 'add_node',
     title: 'Add a node',
-    description: "Add one node to the patch: a catalog 'transform'/'generator', a 'faust' device with faustKind 'generator' or 'effect', or a plain source/output/PVOC/control node. The node appears unconnected — cable it with connect. Faust waits for its initial compile. Returns the id, ports and parameters.",
+    description: "Add one node to the patch: a catalog 'transform'/'generator', a 'faust' device (faustKind) or 'csound' device (csoundKind) as 'generator' or 'effect', or a plain source/output/PVOC/control node. The node appears unconnected — cable it with connect. Code devices wait for their initial compile. Returns the id, ports and parameters.",
     inputSchema: {
       type: 'object',
       properties: {
-        type: { type: 'string', enum: ['transform', 'generator', 'faust', 'source', 'output', 'pvocAnalyse', 'pvocResynth', 'pick', 'gather'], description: 'Kind of node to add' },
+        type: { type: 'string', enum: ['transform', 'generator', 'faust', 'csound', 'source', 'output', 'pvocAnalyse', 'pvocResynth', 'pick', 'gather'], description: 'Kind of node to add' },
         effectId: { type: 'string', description: "Catalog effect id (type 'transform' only)" },
         genId: { type: 'string', description: "Catalog generator id (type 'generator' only)" },
         faustKind: { type: 'string', enum: ['generator', 'effect'], description: "Initial preset family for type 'faust'; required for Faust only" },
+        csoundKind: { type: 'string', enum: ['generator', 'effect'], description: "Initial preset family for type 'csound'; required for Csound only" },
       },
       required: ['type'],
     },
@@ -183,6 +184,31 @@ export const TOOL_DEFS = [
         id: nodeId('to edit or compile'),
         code: { type: 'string', description: 'Complete replacement Faust source; mutually exclusive with preset' },
         preset: { type: 'string', description: 'Built-in preset id from get_faust; mutually exclusive with code' },
+        compile: { type: 'boolean', description: 'Compile after editing, or compile the current source by itself (default false)' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'get_csound',
+    title: 'Get Csound source and presets',
+    description: "Inspect Csound devices. With a node id, returns its exact editable Csound source (.csd) and the preset ids valid for that device's generator/effect family. Without an id, lists every Csound node and its presets. Use before replacing code or loading a preset with set_csound.",
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Csound node id; omit to list all Csound nodes and preset ids' } },
+    },
+    annotations: READ_UNTRUSTED,
+  },
+  {
+    name: 'set_csound',
+    title: 'Edit or compile Csound',
+    description: "Edit a Csound node: replace its complete .csd source with code, load a built-in preset by id, and/or compile. Conventions: chn_k \"name\", 1, 2, default, min, max declares an automatable param (read with chnget); $DUR is the render length; in/ins read input cable 1, \"in2.wav\"… are further cables; nchnls sets output channels. Edits stay uncompiled unless compile:true.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: nodeId('to edit or compile'),
+        code: { type: 'string', description: 'Complete replacement Csound source (.csd or bare orchestra); mutually exclusive with preset' },
+        preset: { type: 'string', description: 'Built-in preset id from get_csound; mutually exclusive with code' },
         compile: { type: 'boolean', description: 'Compile after editing, or compile the current source by itself (default false)' },
       },
       required: ['id'],

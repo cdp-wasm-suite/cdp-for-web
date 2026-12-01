@@ -35,6 +35,41 @@ read token for `@cdp-wasm-suite/cdp-sampler` (see `.npmrc`).
 npm run serve # http://localhost:8000/  (pass a port: node serve.mjs 3000)
 ```
 
+### SAF spatial audio
+
+The app also has an optional, lazy-loaded SAF runtime under `saf/` for
+new spatial processing nodes:
+
+- **SAF Binaural Panner** — mono input to stereo headphone output using an
+  external `.safhrir` asset. Azimuth/elevation are automatable parameters.
+- **SAF VBAP Panner** — mono input to speaker feeds, using custom speaker
+  layouts. Azimuth/elevation use the same `∿` breakpoint automation and
+  breakpoint-input sockets as other processor parameters.
+- **SAF HOA encode** — mono input to ACN HOA channels, with ACN/SN3D as the
+  AmbiX-friendly default. Azimuth/elevation are automatable parameters.
+- **SAF HOA rotate** — ACN HOA input to rotated HOA output. Yaw/pitch/roll use
+  breakpoint automation and breakpoint-input sockets.
+- **SAF HOA binaural** — ACN HOA input to stereo headphone output using an
+  external `.safhrir` asset fetched only when the node renders.
+- **SAF HOA decode** — ACN HOA input to speaker feeds using the lightweight SAD
+  decoder.
+- **SAF Room** — mono input in a shoebox room (SAF image-source model) to ACN
+  HOA: room size, surface material (absorption per octave band, 125 Hz–8 kHz),
+  listener position and reverb length. Source X/Y/Z are automatable; a moving
+  source re-renders its early reflections along the path, with the late tail
+  from its average position. Follow it with HOA binaural or HOA decode.
+- **SAF Convolver** — convolves the input with an impulse response cabled into
+  its second input (SAF partitioned FFT convolution). Channels match
+  automatically: a mono IR on every channel, one IR per channel, mono in to an
+  N-channel IR (e.g. a SAF Room output), or 4-channel true stereo.
+
+SAF is not loaded at startup. It is imported only when one of these nodes is
+rendered. The app loads the SIMD SAF module (`saf-hoa-simd.js`) unconditionally.
+To opt out, use **Options ▸ SAF spatial audio**, or set
+`localStorage['cdp-web-spatial']='0'`. For a hard URL-level disable, open the app
+with `?spatial=0`; host shells can also set `window.CDP_DISABLE_SPATIAL_AUDIO =
+true` before the app module loads.
+
 ### Waveform editor rendering
 
 The full-screen editor draws its waveform and spectrogram with WebGL2

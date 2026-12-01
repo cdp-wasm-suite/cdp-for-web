@@ -6,8 +6,9 @@ import {
   drawWave, drawWaveCache, wavDuration, log, setLogSink, ENVELOPE_PARAMS, axisFlags, makePartialsEditor, saveWavFile,
   canSaveFile, inEmbeddedHost, wavFileName, qrPanel, escCloses,
 } from '../ui/ui.js';
-import { GraphRunner, validateConnection, byId, inEdge, inEdges, portKind, portAccepts, GENERATORS, genById, applyGenerator, genDuration, envToBrk, envToPoints, layoutGraph } from './graph.js';
+import { GraphRunner, validateConnection, byId, inEdge, inEdges, portKind, portAccepts, outPortsOf, GENERATORS, genById, applyGenerator, genDuration, envToBrk, envToPoints, layoutGraph } from './graph.js';
 import { FAUST_PRESETS, DEFAULT_CODE, compileFaust, renderFaust } from '../dsp/faust.js';
+import { CSOUND_PRESETS, DEFAULT_CSOUND_CODE, compileCsound, renderCsound, loadCsoundLibraries } from '../dsp/csound.js';
 import { EFFECTS, effectsByCategory, wavToAudioBuffer, encodeWav, decodeAudio, paramRange, extractEnvelope, getPitch } from 'cdp-wasm';
 import { RECIPES } from '../data/recipes.js';
 import { openWaveformEditor } from '../viz/waveform-editor.js';
@@ -25,6 +26,8 @@ import { beginNativeDragOut, hostSupportsDragOut, prepareNativeDragOut } from '.
 import { putWav, getWav, listWavs, removeWav, clearWavs, storeUsage, setStoreDiagnostics } from './audio-store.js';
 import { shareSupported, encodeShare, decodeShare, getShareParam, shareParamFromText, stripShareParam } from './share.js';
 import { resolvePatchView } from './patch-view.js';
+import { planEncapsulate, planDeencapsulate, subPorts, nextIoName } from './subpatch.js';
+import { spatialFeatureDisabled, SPATIAL_POSITION_PARAMS, SPATIAL_ROTATION_PARAMS, SPATIAL_ROOM_PARAMS, ROOM_MATERIALS, SAF_DEFAULT_HRIR_URL } from '../dsp/spatial.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -38,6 +41,33 @@ export const DEMO_SOUNDS = [
   { label: 'speech', value: 'audio/speech.wav', title: 'spoken counting voice — audio/speech.wav' },
   { label: 'frog', value: 'audio/frog.wav', title: 'textural / animal sound — audio/frog.wav' },
 ];
+
+// SAF spatial nodes (see ../dsp/spatial.js). Their type-specific settings live
+// on n.spatial; automatable angles live in n.state like any other param row.
+const SPATIAL_KEY = 'cdp-web-spatial';
+const SPATIAL_SCHEMA_VERSION = 2;
+const SPATIAL_TYPES = new Set(['spatialBinauralPanner', 'spatialVbap', 'spatialHoaEncode', 'spatialHoaRotate', 'spatialHoaBinaural', 'spatialHoaDecode', 'spatialRoom', 'spatialConvolver']);
+const SPATIAL_TITLES = {
+  spatialBinauralPanner: 'SAF Binaural Panner', spatialVbap: 'SAF VBAP Panner',
+  spatialHoaEncode: 'SAF HOA Encode', spatialHoaRotate: 'SAF HOA Rotate',
+  spatialHoaBinaural: 'SAF HOA Binaural', spatialHoaDecode: 'SAF HOA Decode',
+  spatialRoom: 'SAF Room', spatialConvolver: 'SAF Convolver',
+};
+// Output channels follow the list, and azimuth grows to the left, so the
+// presets list left before right: Stereo renders a normal L/R file.
+const SPATIAL_LAYOUTS = {
+  stereo: '30 0, -30 0',
+  quad: '45 0, -45 0, 135 0, -135 0',
+  octagon: '22.5 0, -22.5 0, 67.5 0, -67.5 0, 112.5 0, -112.5 0, 157.5 0, -157.5 0',
+};
+const VBAP_DEFAULT = { layout: 'stereo', speakerText: SPATIAL_LAYOUTS.stereo, dimension: 0, updateIntervalMs: 10 };
+const BINAURAL_PANNER_DEFAULT = { hrirUrl: SAF_DEFAULT_HRIR_URL, updateIntervalMs: 3 };
+const HOA_ENCODE_DEFAULT = { order: 1, norm: 1 };
+const HOA_ROTATE_DEFAULT = { order: '', rollPitchYaw: 0 };
+const HOA_BINAURAL_DEFAULT = { order: '', norm: 1, hrirUrl: SAF_DEFAULT_HRIR_URL };
+const HOA_DECODE_DEFAULT = { layout: 'stereo', speakerText: SPATIAL_LAYOUTS.stereo, order: '', norm: 1 };
+const CONVOLVER_DEFAULT = { wet: 1, dry: 0, normalise: 1 };
+const ROOM_DEFAULT = { length: 8, width: 6, height: 3, material: 'plaster', listenerX: 0.3, listenerY: 0.5, listenerZ: 0.5, irTime: 0.5, order: 1, norm: 1 };
 
 export function startPatcher(cdp, audioCtx, sampler = null) {
   const player = createPlayer(audioCtx);  // one shared voice across all nodes + the waveform editor
@@ -94,7 +124,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   function growCanvas() {
     let maxX = 0, maxY = 0;
     for (const n of patch.nodes.values()) {
-      if (!n.el) continue;
+      if (!n.el || !inScope(n)) continue;
       maxX = Math.max(maxX, n.x + n.el.offsetWidth + 80);
       maxY = Math.max(maxY, n.y + n.el.offsetHeight + 80);
     }
@@ -142,7 +172,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // of every window (plus a little padding) fit, then centre it. Drives the
   // minimap double-click "see everything" gesture.
   function zoomToFit() {
-    const nodes = [...patch.nodes.values()].filter((n) => n.el && n.type !== 'log');
+    const nodes = scopeNodes().filter((n) => n.el && n.type !== 'log');
     if (!nodes.length) return;
     let minX = Infinity, minY = Infinity, maxX = 0, maxY = 0;
     for (const n of nodes) {
@@ -220,7 +250,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     mmCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     mmCtx.clearRect(0, 0, W, H);
     for (const n of patch.nodes.values()) {
-      if (!n.el || n.type === 'log') continue;
+      if (!n.el || n.type === 'log' || !inScope(n)) continue;
       mmCtx.fillStyle = ink;
       mmCtx.globalAlpha = 0.55;
       mmCtx.fillRect(n.x * mmScale, n.y * mmScale, Math.max(2, n.el.offsetWidth * mmScale), Math.max(2, n.el.offsetHeight * mmScale));
@@ -257,14 +287,15 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // As a Run resolves each node, push its computed audio into that node's preview,
   // so upstream sounds appear — and can be played and dragged out — even if the
   // node was never built by hand.
-  const runner = new GraphRunner(cdp, (id, res) => {
+  const runner = new GraphRunner(cdp, (id, res, port) => {
     if (!res) return;
     if (res.kind === 'bank') {
       // Hand the bank back to the node that made it, so its files list themselves…
       patch.nodes.get(id)?.setBankResult?.(res);
       // …and tell downstream nodes (e.g. a Pick's "item i of N" readout) what the
-      // bank cabled into them holds.
-      for (const e of patch.edges) if (e.from.node === id) patch.nodes.get(e.to.node)?.setBankInfo?.(res);
+      // bank cabled into them holds. A sub-patcher resolves once per output, so
+      // only that output's cables are told.
+      for (const e of patch.edges) if (e.from.node === id && (port == null || e.from.port === port)) patch.nodes.get(e.to.node)?.setBankInfo?.(res);
       return;
     }
     if (res.kind !== 'audio') return;   // skip spectral/breakpoint results
@@ -273,6 +304,18 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   const patch = { nodes: new Map(), edges: [], seq: 0, nextId() { return 'n' + (++this.seq); } };
   let zTop = 100, cascade = 0;
   let focusedId = null;         // the window the user last clicked — primary / rename / transport target
+  // ---- sub-patcher levels -------------------------------------------------
+  // The patch is one flat graph (the runner never sees levels): each node's
+  // `parent` is the sub-patcher it lives in, null on the main patch. viewScope
+  // is the level on screen; windows and cables of every other level are hidden
+  // (.offscope), so the "what is on screen" loops below filter on it.
+  let viewScope = null;
+  let spawnInto;                // while a sub-patcher spawns its contents: the level new windows join
+  const parentOf = (n) => n?.parent ?? null;
+  const inScope = (n) => parentOf(n) === viewScope;
+  const scopeNodes = () => [...patch.nodes.values()].filter(inScope);
+  const edgeScope = (e) => parentOf(patch.nodes.get(e.from.node));
+  const childrenOf = (id) => [...patch.nodes.values()].filter((n) => n.parent === id);
   const selection = new Set();  // node ids in the multi-selection — drives move / copy / delete
   let lastResult = null;        // most recent rendered WAV (for File ▸ Save result…)
   let lastResultStale = false;  // …and whether the graph changed since it rendered
@@ -376,8 +419,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   });
   desktop.addEventListener('drop', async (e) => {
     // OS file drops onto the canvas: a .cdp/.json patch replaces the document
-    // (same as File ▸ Open patch…); audio files land as Source nodes and .dsp
-    // files as Faust devices, placed at the drop point (cascaded when several).
+    // (same as File ▸ Open patch…); audio files land as Source nodes, .dsp
+    // files as Faust devices and .csd/.orc files as Csound devices, placed at
+    // the drop point (cascaded when several).
     // Anything else is swallowed with a hint — letting it through would
     // navigate the browser away from the app.
     if (!draggingWav) {
@@ -410,8 +454,14 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
           let kind = 'effect';
           try { kind = (await compileFaust(code)).nSources === 0 ? 'generator' : 'effect'; } catch { /* node shows the error */ }
           place(spawnFaust(kind, { code }));
+        } else if (/\.(csd|orc)$/i.test(f.name)) {
+          const code = await f.text();
+          // As above: the compiled shape picks the window's identity.
+          let kind = 'effect';
+          try { kind = (await compileCsound(code)).nSources === 0 ? 'generator' : 'effect'; } catch { /* node shows the error */ }
+          place(spawnCsound(kind, { code }));
         } else {
-          logError(`can't open "${f.name}" — drop audio, .dsp (Faust) or .cdp patch files`);
+          logError(`can't open "${f.name}" — drop audio, .dsp (Faust), .csd (Csound) or .cdp patch files`);
         }
       }
       if (placed) recordHistory();
@@ -713,6 +763,11 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   const cascadePos = () => { const o = (cascade++ % 9) * 30; return { x: 30 + o, y: 30 + o }; };
   // Any parameter / graph / source change makes rendered outputs out of date.
   const markDirty = () => { if (lastResult) lastResultStale = true; for (const n of patch.nodes.values()) n.markStale && n.markStale(); persist(); };
+  function spatialEnabled() { return !spatialFeatureDisabled(); }
+  function setSpatialEnabled(on) {
+    try { localStorage.setItem(SPATIAL_KEY, on ? '1' : '0'); } catch {}
+    log(on ? 'SAF spatial audio enabled' : 'SAF spatial audio disabled');
+  }
 
   // ---- auto-render ----------------------------------------------------------
   // When on, committing a parameter edit re-renders any out-of-date Output. The
@@ -938,7 +993,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // Which parameter list a node's inline envelopes are named against.
   const envParams = (n) => (n.type === 'transform' ? (byId[n.effectId]?.params || [])
     : n.type === 'generator' ? (genById[n.genId]?.params || [])
-    : n.type === 'faust' ? (n.params || []) : []);
+    : isCodeNode(n) ? (n.params || [])
+    : SPATIAL_TYPES.has(n.type) ? (n.spatialParams || []) : []);
 
   // What a Breakpoint window is cabled to: the parameter(s) it modulates, so its
   // sidebar entry reads "Filter · Cutoff (Hz)" rather than a nameless "envelope".
@@ -1099,6 +1155,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
   };
   function drawEdge(e) {
+    if (edgeScope(e) !== viewScope) return;   // another level's cable: hidden, nothing to measure
     const fEl = node(e.from.node)?.portEl[e.from.port];
     const tEl = node(e.to.node)?.portEl[e.to.port];
     if (!fEl || !tEl) return;
@@ -1114,10 +1171,10 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // start rather than clamping nodes off-screen. Used when loading a recipe and
   // from Edit ▸ Arrange nodes.
   function applyAutoLayout({ scroll = true } = {}) {
-    const nodes = [...patch.nodes.values()].filter((n) => n.type !== 'log' && n.el);
+    const nodes = scopeNodes().filter((n) => n.type !== 'log' && n.el);
     if (!nodes.length) return;
     const size = (n) => ({ w: n.el.offsetWidth || 220, h: n.el.offsetHeight || 120 });
-    const pos = layoutGraph(nodes.map((n) => ({ id: n.id, ...size(n) })), patch.edges);
+    const pos = layoutGraph(nodes.map((n) => ({ id: n.id, ...size(n) })), patch.edges.filter((e) => edgeScope(e) === viewScope));
     for (const n of nodes) {
       const p = pos.get(n.id); if (!p) continue;
       const x = Math.max(4, Math.round(p.x)), y = Math.max(4, Math.round(p.y));
@@ -1150,6 +1207,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const path = document.createElementNS(SVGNS, 'path');
     path.setAttribute('class', 'cable' + (kind !== 'audio' ? ' ' + kind : '')); // spectral / breakpoint styling
     const e = { id: 'e' + (++patch.seq), from, to, pathEl: path };
+    if (edgeScope(e) !== viewScope) path.style.display = 'none';   // laid on a level that isn't on screen
     path.addEventListener('click', () => removeEdge(e));
     path.addEventListener('mouseenter', () => showInsertFor(e));
     path.addEventListener('mousemove', () => showInsertFor(e));
@@ -1176,7 +1234,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   }
 
   // The patch's main sink: the primary 'out', else the first Output window.
-  const mainOutput = () => node('out') || [...patch.nodes.values()].find((x) => x.type === 'output');
+  // Outputs live on the main patch only, so inside a sub-patcher there is none.
+  const mainOutput = () => (viewScope != null ? null : node('out') || [...patch.nodes.values()].find((x) => x.type === 'output'));
 
   // Routes an output straight to the main Output, replacing whatever that Output
   // was previously fed — a quick "send this to the speakers". Reached by
@@ -1226,7 +1285,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const from = { node: n.id, port: port.name };
     const byWin = new Map();
     for (const m of patch.nodes.values()) {
-      if (m === n || !m.el) continue;
+      if (m === n || !m.el || !inScope(m)) continue;
       const top = m.y, bottom = m.y + m.el.offsetHeight;   // canvas units, like portCenter
       const miss = Math.max(top - src.y, src.y - bottom, 0);   // 0 ⇒ the window spans the socket
       for (const p of [...(m.inPorts || []), ...(m.paramPorts || [])]) {
@@ -1281,16 +1340,18 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const to = { node: n.id, port: port.name };
     let best = null;
     for (const m of patch.nodes.values()) {
-      if (m === n || !m.el || !m.outPort) continue;
-      const pe = m.portEl?.[m.outPort.name];
-      if (!pe) continue;
-      const c = portCenter(pe);
-      if (c.x >= dst.x) continue;   // must lie to the left of the input
-      const from = { node: m.id, port: m.outPort.name };
-      if (!validateConnection(patch, from, to).ok) continue;
-      const miss = Math.max(m.y - dst.y, dst.y - (m.y + m.el.offsetHeight), 0);
-      const s = (dst.x - c.x) + miss * VERT_WEIGHT;
-      if (!best || s < best.s) best = { s, from };
+      if (m === n || !m.el || !inScope(m)) continue;
+      for (const op of outPortsOf(m)) {
+        const pe = m.portEl?.[op.name];
+        if (!pe) continue;
+        const c = portCenter(pe);
+        if (c.x >= dst.x) continue;   // must lie to the left of the input
+        const from = { node: m.id, port: op.name };
+        if (!validateConnection(patch, from, to).ok) continue;
+        const miss = Math.max(m.y - dst.y, dst.y - (m.y + m.el.offsetHeight), 0);
+        const s = (dst.x - c.x) + miss * VERT_WEIGHT;
+        if (!best || s < best.s) best = { s, from };
+      }
     }
     if (best) addEdge(best.from, to);
     return !!best;
@@ -1320,7 +1381,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // The window (if any) that a node of n's size would land on at (x, y).
   function clashAt(n, x, y) {
     const w = n.el?.offsetWidth || 200, h = n.el?.offsetHeight || 120;
-    return [...patch.nodes.values()].find((m) => m !== n && m.el
+    return [...patch.nodes.values()].find((m) => m !== n && m.el && inScope(m)
       && x < m.x + m.el.offsetWidth + 12 && m.x < x + w + 12
       && y < m.y + m.el.offsetHeight + 12 && m.y < y + h + 12);
   }
@@ -1528,7 +1589,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     // Optional ? button: opens this node's entry in the manual's Reference. CDP's
     // own usage text — the slide-out panel this button used to toggle — is a click
     // away on the right-click menu (CDP help), where it can still be toggled off.
-    const help = opts.help ? el('button', { class: 'gwin-help', type: 'button', title: 'Open this process in the manual', textContent: '?' }) : null;
+    // opts.manual: a ? that only opens the node's manual page (manualTarget) —
+    // for nodes documented there in full, with no CDP usage text to fall back on.
+    const help = opts.help || opts.manual ? el('button', { class: 'gwin-help', type: 'button', title: 'Open this process in the manual', textContent: '?' }) : null;
     // Optional ⠿ handle: drag this node's rendered sound out to the desktop/DAW, or
     // onto the desktop to clone it into a new Source. Lives in the title bar so every
     // node that renders audio offers it in the same place, at no cost in body
@@ -1543,7 +1606,13 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const portsOut = el('div', { class: 'gwin-ports gwin-ports-out' });
     const bodyDiv = el('div', { class: 'gwin-body' }, body);
     const win = el('div', { class: 'gwin' }, bar, bodyDiv, portsIn, portsOut);
-    if (help) {
+    if (help && !opts.help) {
+      help.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const doc = manualTarget(n);
+        if (doc) openManual(doc.slug, doc.anchor, doc.mode);
+      });
+    } else if (help) {
       // CDP's usage text slides out as a panel on the window's right edge (not in
       // the body), so opening it never grows the node vertically. Opened from the
       // right-click menu, and closed from either there or its own ✕ — the ? button
@@ -1575,11 +1644,15 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       n.refreshHelp = () => { if (open) load(true); };
     }
     win.dataset.node = n.id;
+    // The level the window joins: the sub-patcher being filled (spawnInto), else
+    // the one on screen. A window spawned onto a hidden level starts hidden.
+    if (n.parent === undefined) n.parent = spawnInto !== undefined ? spawnInto : viewScope;
+    if (!inScope(n)) win.classList.add('offscope');
     win.style.left = n.x + 'px'; win.style.top = n.y + 'px'; win.style.zIndex = ++zTop;
     n.el = win; n.portEl = {};
     n.portsIn = portsIn; n.portsOut = portsOut;   // kept so nodes with dynamic I/O (Faust) can rebuild ports
     for (const p of n.inPorts || []) portsIn.appendChild(makePort(n, p, 'in'));
-    if (n.outPort) portsOut.appendChild(makePort(n, n.outPort, 'out'));
+    for (const p of outPortsOf(n)) portsOut.appendChild(makePort(n, p, 'out'));
     syncPortHeight(n);
     // A window with resizable content (e.g. the Log) keeps its cables in step.
     new ResizeObserver(() => updateCablesFor(n.id)).observe(win);
@@ -1639,7 +1712,11 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     return win;
   }
 
-  function removeNode(n) {
+  // cascade: the node is going because the sub-patcher holding it is, so there
+  // is no parent left whose ports need re-syncing.
+  function removeNode(n, { cascade = false } = {}) {
+    if (!patch.nodes.has(n.id)) return;   // already gone with the sub-patcher it was in
+    if (n.type === 'subpatch') for (const c of childrenOf(n.id)) removeNode(c, { cascade: true });
     n.transportDispose?.();   // drop the node's player 'change' listener
     n.pedDispose?.();         // stop the partials-editor preview animation + its listener
     n.infoDispose?.();        // unregister a Source's sample-rate info hook
@@ -1650,6 +1727,10 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     patch.nodes.delete(n.id);
     if (focusedId === n.id) focusedId = null;
     selection.delete(n.id);   // keep the multi-selection consistent
+    // An inlet / outlet taken out of a sub-patcher takes its port (and that
+    // port's cables) off the sub-patcher window.
+    if (!cascade && (n.type === 'inlet' || n.type === 'outlet')) syncSubPorts(node(n.parent));
+    if (viewScope != null && !patch.nodes.has(viewScope)) showScope(null);   // the level on screen went away
     growCanvas();   // recompute (may shrink) the scroll area after a node leaves
     markDirty();
   }
@@ -1674,6 +1755,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     if (name === null) return;                 // cancelled
     n.name = name || '';
     applyTitle(n);
+    if (n.type === 'inlet' || n.type === 'outlet') syncSubPorts(node(n.parent));   // the port takes its name
+    if (n.id === viewScope || scopePath().includes(n.id)) renderBreadcrumb();
     persist();                                 // a label change is worth saving / undoing
   }
 
@@ -1699,9 +1782,13 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     }
     if (n.type === 'rawTransform') return { slug: `effects/${n.raw.program}`, anchor: null, mode: 'program' };
     if (n.type === 'faust') return { slug: 'faust', anchor: null };
+    if (n.type === 'csound') return { slug: 'csound', anchor: null };
     if (n.type === 'breakpoint') return { slug: 'guide/breakpoints', anchor: null };
     if (n.type === 'pick' || n.type === 'gather') return { slug: 'guide/banks-and-multichannel', anchor: null };
     if (n.type === 'pvocAnalyse' || n.type === 'pvocResynth') return { slug: 'guide/spectral-pvoc', anchor: null };
+    if (n.type === 'subpatch' || n.type === 'inlet' || n.type === 'outlet') return { slug: 'interface', anchor: 'sub-patchers' };
+    // one page, a section per node, headed by the node's title
+    if (SPATIAL_TYPES.has(n.type)) return { slug: 'spatial', anchor: SPATIAL_TITLES[n.type].toLowerCase().replace(/\s+/g, '-') };
     return null;
   }
 
@@ -1717,9 +1804,13 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const shade = win.querySelector('.gwin-shade');
     openMenuAt(x, y, () => {
       const items = [];
+      if (!many && n.type === 'subpatch') items.push({ label: 'Open', action: () => showScope(n.id) }, { sep: true });
       if (!many) items.push({ label: 'Rename…', action: () => renameNode(n) });
       items.push({ label: many ? `Duplicate ${count} windows` : 'Duplicate', action: () => duplicateSelection() });
       items.push({ label: `Copy${many ? ` ${count} windows` : ''}  (${modKey}C)`, action: () => copySelection() });
+      items.push({ sep: true });
+      items.push({ label: `Encapsulate  (${modKey}G)`, action: () => encapsulateSelection() });
+      if ([...selection].some((id) => node(id)?.type === 'subpatch')) items.push({ label: `De-encapsulate  (${modKey}⇧G)`, action: () => deencapsulateSelection() });
       items.push({ sep: true });
       if (!many && shade) items.push({ label: win.classList.contains('shaded') ? 'Roll down' : 'Roll up', action: () => shade.click() });
       items.push({ label: 'Bring to front', action: () => { win.style.zIndex = ++zTop; } });
@@ -1781,6 +1872,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // viewport so it's centred — used by the View menu to surface a window that
   // may be buried, rolled up, or off-screen.
   function revealNode(n) {
+    if (!inScope(n)) showScope(parentOf(n));   // hop to the level it lives on
     n.el.style.zIndex = ++zTop;
     if (n.el.classList.contains('shaded')) {
       n.el.classList.remove('shaded');
@@ -1808,8 +1900,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         );
         return;
       }
+      const inside = descendantCount(n.id);
       const choice = await gemAlert(
-        `Delete the <b>${titleOf(n)}</b> window? Its cables go too.<br>You can bring it back with <b>Edit ▸ Undo</b>.`,
+        `Delete the <b>${titleOf(n)}</b> window${inside ? ` and the ${inside} window${inside === 1 ? '' : 's'} inside it` : ''}? Its cables go too.<br>You can bring it back with <b>Edit ▸ Undo</b>.`,
         [{ label: 'Cancel', value: 'cancel' }, { label: 'Delete', value: 'delete', primary: true }],
       );
       if (choice === 'delete') removeNode(n);
@@ -1836,8 +1929,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
           return;
         }
       }
+      const inside = targets.reduce((k, t) => k + descendantCount(t.id), 0);
       const choice = await gemAlert(
-        `Delete <b>${targets.length}</b> windows? Their cables go too.<br>You can bring them back with <b>Edit ▸ Undo</b>.`,
+        `Delete <b>${targets.length}</b> windows${inside ? ` (and the ${inside} inside sub-patchers)` : ''}? Their cables go too.<br>You can bring them back with <b>Edit ▸ Undo</b>.`,
         [{ label: 'Cancel', value: 'cancel' }, { label: 'Delete', value: 'delete', primary: true }],
       );
       if (choice !== 'delete') return;
@@ -1998,6 +2092,12 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       // than leaving a blank window. Filled in below if the store has the sound.
       setStatus(init.name + ' · not stored here');
       setFileTitle(init.name);
+      // The document keeps naming the file (and its stored audio) while that
+      // audio is still on its way back from the store — otherwise a snapshot
+      // taken meanwhile (undo / redo's history entry) differs from the one it
+      // was loaded from, and undo would cut off the redo branch.
+      n.source.name = init.name;
+      if (init.audioKey) n.source.wavKey = init.audioKey;
       const showCached = (w) => { n.waveCache = w; drawWaveCache(wave, w); setStatus(init.name + ' · waveform cached'); };
       // `wave` in a saved patch predates the local audio store (and still comes
       // from a native host), so keep honouring it.
@@ -2261,7 +2361,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
           if (!e) { gemAlert('Cable a PVOC Analyse node into the ◇ input first.\nSource → PVOC Analyse (Process ▸ Spectral I/O) → ◇\nOr double-click the ◇ and one is made for you.'); return; }
           anaBtn.disabled = true; anaBtn.textContent = '◇ Analysing…';
           try {
-            const up = await runner._resolve(patch, e.from.node, new Map());
+            const up = await runner._resolve(patch, e.from.node, new Map(), e.from.port);
             if (!up || up.kind !== 'spectral') throw new Error('the ◇ input is not a spectral (PVOC) source');
             const intervalMs = Math.max(10, Number(intervalInput.value) || 500);
             // Frame count is derived from duration / interval. Each frame re-runs a
@@ -2303,7 +2403,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
               // envelope, so the import keeps the sound's dynamics (a decay).
               let audioBytes = null;
               const ai = inEdge(patch, e.from.node, 'in');
-              if (ai) { try { const a = await runner._resolve(patch, ai.from.node, new Map()); if (a && a.kind === 'audio') audioBytes = a.bytes; } catch { /* envelope optional */ } }
+              if (ai) { try { const a = await runner._resolve(patch, ai.from.node, new Map(), ai.from.port); if (a && a.kind === 'audio') audioBytes = a.bytes; } catch { /* envelope optional */ } }
               const data = await analyseSpectrum(up.bytes, dur, freq, intervalMs, audioBytes, cap);
               if (!data) throw new Error(`no significant partials found at ${freq} Hz — try matching Frequency to the source pitch`);
               n.data = data; ped.reload(); touch();
@@ -2371,9 +2471,10 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     return n;
   }
 
-  // Build the modulation map for a Faust generator's own inline envelopes (cabled
-  // breakpoints are resolved by the runner at Run time). Mirrors genAudio.
-  function genFaustAudio(n) {
+  // Build the modulation map for a code (Faust/Csound) generator's own inline
+  // envelopes (cabled breakpoints are resolved by the runner at Run time).
+  // Mirrors genAudio.
+  function genCodeAudio(n) {
     const gdur = Number(n.state?.values?.dur) || 3;
     const mod = {};
     for (const [name, e] of Object.entries(n.state?.envs || {})) {
@@ -2381,7 +2482,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       const p = (n.params || []).find((q) => q.name === name && q.env);
       mod[name] = envToPoints(parseBrk(e.text), p, gdur, e);
     }
-    return renderFaust({ code: n.code, values: n.state?.values || {}, mod, dur: gdur, sampleRate: sessionRate });
+    return CODE_LANGS[n.type].render({ code: n.code, values: n.state?.values || {}, mod, dur: gdur, sampleRate: sessionRate });
   }
 
   const FAUST_HELP = [
@@ -2405,27 +2506,69 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     'one-shot decay — no envelope needed.',
   ].join('\n');
 
-  // A Faust device: write Faust, Compile, and run it in the offline graph. The
-  // node's I/O is DYNAMIC — it rebuilds to match whatever the compiled DSP declares
-  // (0 inputs ⇒ a generator with a Generate button; ≥1 input ⇒ an effect). Every
-  // DSP control becomes an automatable parameter with a breakpoint input, like the
-  // CDP nodes. `kind` ('generator'|'effect') only seeds the preset list + code.
-  function spawnFaust(kind, init = null) {
-    const presets = FAUST_PRESETS[kind] || [];
+  const CSOUND_HELP = [
+    'CSOUND DEVICE',
+    '',
+    'Write a Csound .csd (or a bare orchestra), press Compile, and it',
+    'renders in the offline graph. Pick a preset to seed the editor,',
+    'then edit freely. The code is saved with the patch.',
+    '',
+    'Score and orchestra are yours: write i-statements, or let an',
+    'instrument compose with loops, schedule/schedulek and random — the',
+    'whole gesture is rendered to a file.',
+    '',
+    'I/O follows the code — the node rebuilds to match:',
+    '  • no audio input read → a generator (renders Duration seconds)',
+    '  • in / ins / inch …   → an effect (processes the input cable)',
+    '  • "in2.wav", "in3.wav" → extra input cables, read by name with',
+    '    diskin2 / soundin (aIn[] diskin2 "in2.wav" takes any width)',
+    'nchnls sets the output channels; a mono effect (nchnls = nchnls_i',
+    '= 1) on a stereo file processes each channel independently.',
+    '',
+    'Parameters: every input control channel declared with chn_k',
+    '  chn_k "cutoff", 1, 2, 1200, 40, 18000   ; Cutoff (Hz)',
+    '        name   in  lin default min  max     label',
+    'becomes an automatable parameter with a breakpoint input ○. Read',
+    'it with  kcut chnget "cutoff"  — envelopes update it every k-cycle.',
+    'A  ; @group Name  line starts a collapsible section of parameters.',
+    '',
+    '$DUR is the render length (s), in the orchestra and the score.',
+    'The session rate replaces sr; I/O flags in <CsOptions> are ignored.',
+  ].join('\n');
+
+  // The scripted-DSP languages a code device can host. Each node's type names
+  // its language; the device UI, editor, presets and runner are shared.
+  const CODE_LANGS = {
+    faust: { name: 'Faust', presets: FAUST_PRESETS, defaults: DEFAULT_CODE, compile: compileFaust, render: renderFaust, help: FAUST_HELP, maxDur: 30 },
+    csound: { name: 'Csound', presets: CSOUND_PRESETS, defaults: DEFAULT_CSOUND_CODE, compile: compileCsound, render: renderCsound, help: CSOUND_HELP, maxDur: 120, library: loadCsoundLibraries },
+  };
+  function isCodeNode(n) { return n?.type === 'faust' || n?.type === 'csound'; }
+
+  // A code device: write Faust or Csound, Compile, and run it in the offline
+  // graph. The node's I/O is DYNAMIC — it rebuilds to match whatever the compiled
+  // code declares (0 inputs ⇒ a generator with a Generate button; ≥1 input ⇒ an
+  // effect). Every control becomes an automatable parameter with a breakpoint
+  // input, like the CDP nodes. `kind` ('generator'|'effect') only seeds the
+  // preset list + code; `lang` ('faust'|'csound') is the node's type.
+  function spawnFaust(kind, init = null) { return spawnCodeDevice('faust', kind, init); }
+  function spawnCsound(kind, init = null) { return spawnCodeDevice('csound', kind, init); }
+  function spawnCodeDevice(lang, kind, init = null) {
+    const L = CODE_LANGS[lang];
+    const presets = L.presets[kind] || [];
     const pos = cascadePos();
-    const state = { values: init ? { ...init.values } : {}, envs: init?.envs ? { ...init.envs } : {}, envsOff: { ...init?.envsOff } };
+    const state = { values: init ? { ...init.values } : {}, envs: init?.envs ? { ...init.envs } : {}, envsOff: { ...init?.envsOff }, open: { ...init?.open } };
     if (state.values.dur == null) state.values.dur = 3;
     // One audio input port per declared source cable (in, in2, in3…); 0 for a generator.
     const audioInPorts = (count) => Array.from({ length: count }, (_, i) => ({ name: i ? 'in' + (i + 1) : 'in', kind: 'audio', label: i ? 'in ' + (i + 1) : 'in' }));
-    const n = { id: patch.nextId(), type: 'faust', faustKind: kind,
-      code: init?.code ?? (presets[0]?.code || DEFAULT_CODE[kind]), ...pos, state, wav: null, waveCache: init?.wave || null,
+    const n = { id: patch.nextId(), type: lang, codeKind: kind, [lang + 'Kind']: kind,
+      code: init?.code ?? (presets[0]?.code || L.defaults[kind]), ...pos, state, wav: null, waveCache: init?.wave || null,
       params: [], nIn: kind === 'effect' ? 1 : 0, nOut: 1, nSources: kind === 'effect' ? 1 : 0,
       inPorts: audioInPorts(kind === 'effect' ? 1 : 0),
       outPort: { name: 'out', kind: 'audio' }, paramPorts: [] };
 
     const durDur = () => Number(state.values.dur) || 3;
     const wave = el('canvas', { style: 'height:70px' });
-    attachWaveZoom(wave, () => n.wav, () => 'Faust ' + kind, null, () => n.waveCache);
+    attachWaveZoom(wave, () => n.wav, () => L.name + ' ' + kind, null, () => n.waveCache);
     const genBtn = el('button', { type: 'button', textContent: 'Generate' });
     const transport = makeTransport(() => n.wav);
     // A second transport living in the code-editor modal's preview strip.
@@ -2444,12 +2587,33 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       regenTimer = setTimeout(() => { if (isCodeEditorOpen(n.id)) { if (n.nIn === 0) generate(); else previewEffect(); } }, 400);
     };
 
-    // Header: preset picker + Compile.
-    const sel = el('select', {});
-    sel.appendChild(el('option', { value: '', textContent: 'Presets…' }));
-    for (const p of presets) sel.appendChild(el('option', { value: p.id, textContent: p.label }));
+    // Header: preset picker + Compile. The picker is a live menu — built when it
+    // opens — so example libraries that load later (Csound) just appear in it.
+    const presetBtn = el('button', { type: 'button', class: 'secondary', textContent: 'Presets ▾' });
     const compileBtn = el('button', { type: 'button', class: 'secondary', textContent: 'Compile' });
-    const head = el('div', { style: 'display:flex;gap:.5rem;align-items:center;margin-bottom:6px' }, sel, compileBtn);
+    const head = el('div', { style: 'display:flex;gap:.5rem;align-items:center;margin-bottom:6px' }, presetBtn, compileBtn);
+    // Library presets of this device's kind, once loaded: [{ lib, presets }].
+    let libraries = [];
+    L.library?.().then((libs) => {
+      libraries = libs.map((lib) => ({ lib, presets: lib.presets.filter((p) => p.kind === kind) })).filter((x) => x.presets.length);
+      n.codePresets = allPresets().map(({ id, label }) => ({ id, label }));
+    }).catch(() => {});
+    const allPresets = () => [...presets, ...libraries.flatMap((x) => x.presets)];
+    // Menu items: the built-ins, then one submenu per library, grouped by category.
+    const presetMenu = () => {
+      const items = presets.map((p) => ({ label: p.label, action: () => applyPreset(p) }));
+      for (const { lib, presets: lp } of libraries) {
+        const groups = new Map();
+        for (const p of lp) { if (!groups.has(p.group)) groups.set(p.group, []); groups.get(p.group).push(p); }
+        const sub = [{ group: lib.license }];
+        for (const [g, list] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
+          sub.push({ label: g, submenu: list.sort((a, b) => a.label.localeCompare(b.label)).map((p) => ({ label: p.label, action: () => applyPreset(p) })) });
+        }
+        items.push({ sep: true }, { label: lib.title, submenu: sub });
+      }
+      return items;
+    };
+    dropdown(presetBtn, presetMenu);
 
     const editBtn = el('button', { type: 'button', textContent: 'Edit code…', style: 'width:100%;margin:0 0 4px' });
     editBtn.onclick = async () => {
@@ -2463,13 +2627,15 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         const homes = adopted.map((elm) => ({ elm, parent: elm.parentNode, next: elm.nextSibling }));
         await openCodeEditor({
           id: n.id,
-          title: kind === 'generator' ? 'Faust generator' : 'Faust effect',
+          title: `${L.name} ${kind}`,
+          language: lang,
           code: n.code,
           wav: n.wav,
           stale: !!n.stale,
           transportWrap: modalTransport.wrap,
           params: adopted,
           presets,
+          presetMenu,
           onPreset: applyPreset,
           onChange: (code) => { n.code = code; markStale(); markDirty(); },
           onCompile: (opts) => recompile(opts),
@@ -2484,13 +2650,17 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     };
     const errorBox = el('pre', { hidden: true, style: 'color:#e66;white-space:pre-wrap;margin:.3rem 0;font-size:12px' });
     const paramsBox = paramGrid();
-    const durRow = paramRow(n.state, { name: 'dur', label: 'Duration (s)', min: 0.1, max: 30, default: 3, step: 0.1 }, { canEnv: false, onChange: touch }).row;
+    const durRow = paramRow(n.state, { name: 'dur', label: 'Duration (s)', min: 0.1, max: L.maxDur, default: 3, step: 0.1 }, { canEnv: false, onChange: touch }).row;
     const genBox = el('div', {}, el('div', { style: 'margin-top:6px' }, genBtn), wave, transport.wrap);
     const body = el('div', {}, head, editBtn, errorBox, paramsBox, genBox);
 
     // Rebuild the parameter rows + breakpoint sockets and re-create the audio in/out
     // ports from the current compiled spec (n.params / n.inPorts). Run after compile.
     const rebuild = () => {
+      // Row widgets with menus (the ♪ unit picker) keep their popover on
+      // <body>; drop the old rows' ones or every recompile leaves them behind.
+      // (Not the Duration row's: that row is reused, re-appended below.)
+      for (const b of paramsBox.querySelectorAll('button')) if (!durRow.contains(b) && b.popoverTargetElement?.parentElement === document.body) b.popoverTargetElement.remove();
       paramsBox.innerHTML = '';
       paramsBox.className = 'prows';   // fitParamGrid's column-dropping is per build
       n.portsIn.innerHTML = ''; n.portsOut.innerHTML = '';
@@ -2498,21 +2668,80 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       for (const p of n.inPorts) n.portsIn.appendChild(makePort(n, p, 'in'));
       if (n.outPort) n.portsOut.appendChild(makePort(n, n.outPort, 'out'));
       const driven = {};
+      // Sections: params that declare a group (Csound `; @group`, Faust
+      // h/v/tgroup) are shown under collapsible headers; ungrouped ones come
+      // first, headed "Main" when there are other sections. With a dozen
+      // controls or fewer everything starts open; past that only the first
+      // section does — the rest open on a click (remembered in state.open) or
+      // by themselves when one of their params is cabled or has an envelope.
+      const sections = new Map();
       for (const p of n.params) {
-        if (state.values[p.name] == null) state.values[p.name] = p.default;
-        const { row, setDriven, refreshEnv } = paramRow(n.state, p, { canEnv: true, dur: durDur(), onChange: touch, fullScreen: (name) => openEnvelopeEditor(envKey(n.id, name)) });
-        registerEnv(n.id, p.name, refreshEnv);
-        paramsBox.appendChild(row);
-        driven[p.name] = setDriven;
-        const g = makePort(n, { name: 'param:' + p.name, kind: 'breakpoint', label: p.label }, 'in');
-        g.classList.add('rowport'); row.querySelector('.prow-label').prepend(g);
+        const g = p.group || '';
+        if (!sections.has(g)) sections.set(g, []);
+        sections.get(g).push(p);
       }
+      if (sections.has('') && sections.size > 1) { const main = sections.get(''); sections.delete(''); sections.set('', main); }
+      const order = [...sections.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : 0));
+      const headed = sections.size > 1 || (sections.size === 1 && !sections.has(''));
+      state.open ||= {};
+      const many = n.params.length > 12;
+      const groupOf = {};
+      const groupRows = new Map();
+      const setOpen = (g, on, { save = true } = {}) => {
+        const sec = groupRows.get(g); if (!sec) return;
+        if (save) state.open[g] = on;
+        sec.header.classList.toggle('open', on);
+        sec.header.firstChild.textContent = on ? '▾ ' : '▸ ';
+        for (const r of sec.rows) r.style.display = on ? '' : 'none';
+      };
+      const busy = (p) => !!inEdge(patch, n.id, 'param:' + p.name) || !!(state.envs[p.name]?.text?.trim());
+      let shown = 0;
+      order.forEach((g) => {
+        const list = sections.get(g);
+        let header = null;
+        if (headed) {
+          const name = g || 'Main';
+          header = el('div', { class: 'pgroup', title: 'Show / hide this section' }, el('span', { textContent: '▸ ' }), el('span', { textContent: name }), el('span', { class: 'pgroup-n', textContent: ` (${list.length})` }));
+          header.addEventListener('click', () => {
+            setOpen(g, !header.classList.contains('open'));
+            syncPortHeight(n); requestAnimationFrame(() => updateCablesFor(n.id));
+          });
+          paramsBox.appendChild(header);
+        }
+        const rows = [];
+        for (const p of list) {
+          if (state.values[p.name] == null) state.values[p.name] = p.default;
+          const { row, setDriven, refreshEnv } = paramRow(n.state, p, { canEnv: true, dur: durDur(), onChange: touch, fullScreen: (name) => openEnvelopeEditor(envKey(n.id, name)) });
+          registerEnv(n.id, p.name, refreshEnv);
+          paramsBox.appendChild(row);
+          rows.push(row);
+          groupOf[p.name] = g;
+          driven[p.name] = setDriven;
+          const port = makePort(n, { name: 'param:' + p.name, kind: 'breakpoint', label: p.label }, 'in');
+          port.classList.add('rowport'); row.querySelector('.prow-label').prepend(port);
+        }
+        if (header) {
+          groupRows.set(g, { header, rows });
+          // Default: open sections in order until about eight controls show.
+          const open = state.open[g] ?? (!many || shown < 8);
+          setOpen(g, open || list.some(busy), { save: false });
+          if (open) shown += list.length;
+        }
+      });
       // A generator's Duration shares the DSP params' grid rather than sitting in
       // one of its own, so its slider is the same length as theirs. Re-appended
       // on every rebuild because the loop above clears the box.
       if (n.nIn === 0) paramsBox.appendChild(durRow);
       fitParamGrid(paramsBox);
-      n.setParamDriven = (portName, on) => driven[portName.slice('param:'.length)]?.(on);
+      n.setParamDriven = (portName, on) => {
+        const name = portName.slice('param:'.length);
+        driven[name]?.(on);
+        // A cable needs its socket on screen: open the section it lands in.
+        if (on && groupRows.has(groupOf[name]) && !groupRows.get(groupOf[name]).header.classList.contains('open')) {
+          setOpen(groupOf[name], true, { save: false });
+          syncPortHeight(n); requestAnimationFrame(() => updateCablesFor(n.id));
+        }
+      };
       for (const pp of n.paramPorts) if (inEdge(patch, n.id, pp.name)) n.setParamDriven(pp.name, true);
       genBox.hidden = n.nIn !== 0;
       // Last, once the param rows and generator strip are back: growCanvas()
@@ -2523,7 +2752,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     };
 
     const generate = async () => {
-      try { n.wav = await genFaustAudio(n); n.waveCache = null; drawWave(wave, n.wav); transport.setEnabled(true); modalTransport.setEnabled(true); n.setDraggable(true); setCodeEditorWav(n.id, n.wav); markDirty(); clearStale(); }
+      try { n.wav = await genCodeAudio(n); n.waveCache = null; drawWave(wave, n.wav); transport.setEnabled(true); modalTransport.setEnabled(true); n.setDraggable(true); setCodeEditorWav(n.id, n.wav); markDirty(); clearStale(); }
       catch (e) { logError(e.message); }
     };
     n.setPreviewWav = (wav) => { if (!wav) return; n.wav = wav; n.waveCache = null; drawWave(wave, wav); transport.setEnabled(true); modalTransport.setEnabled(true); n.setDraggable(true); setCodeEditorWav(n.id, wav); clearStale(); };
@@ -2542,7 +2771,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         await runner.run(patch, n.id);
         if (opts.play && n.wav) modalTransport.play();
       } catch (e) {
-        logError('Faust preview: ' + e.message);
+        logError(L.name + ' preview: ' + e.message);
         setCodeEditorErrors(n.id, e.message);
       } finally { previewing = false; }
     };
@@ -2550,7 +2779,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     let compilePromise = null, compiledCode = null, compiledSpec = null;
     // opts.play: audition the freshly generated audio (code editor Cmd/Ctrl+Enter).
     const recompile = async (opts = {}) => {
-      // A Faust node compiles once immediately after it is spawned. A
+      // A code node compiles once immediately after it is spawned. A
       // programmatic edit can arrive while that initial compile is still in
       // flight, so wait for it and then compile again only if the source has
       // changed. This also coalesces repeated clicks on Compile.
@@ -2561,7 +2790,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       const source = n.code;
       compileBtn.textContent = 'Compiling…'; compileBtn.disabled = true; errorBox.hidden = true;
       compilePromise = (async () => { try {
-        const spec = await compileFaust(source);
+        const spec = await L.compile(source);
         const names = new Set(spec.params.map((p) => p.name));
         // drop cables to ports the new DSP no longer has (audio inputs + params)
         const newIns = audioInPorts(spec.nSources);
@@ -2591,7 +2820,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
         compiledCode = source; compiledSpec = spec;
         return { ok: true, spec };
       } catch (e) {
-        errorBox.textContent = e.message; errorBox.hidden = false; logError('Faust: ' + e.message);
+        errorBox.textContent = e.message; errorBox.hidden = false; logError(L.name + ': ' + e.message);
         setCodeEditorErrors(n.id, e.message);
         return { ok: false, error: e };
       } finally { compileBtn.textContent = 'Compile'; compileBtn.disabled = false; }
@@ -2601,43 +2830,48 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       finally { if (compilePromise === current) compilePromise = null; }
     };
     compileBtn.onclick = () => recompile();
-    const setFaustCode = (code) => {
-      if (typeof code !== 'string') throw new Error('Faust source code must be a string');
+    const setCode = (code) => {
+      if (typeof code !== 'string') throw new Error(L.name + ' source code must be a string');
       n.code = code; refreshCodeEditor(n.id, code); markStale(); markDirty();
       return code;
     };
-    const applyPreset = (p) => { setFaustCode(p.code); return recompile(); };
-    sel.onchange = () => { const p = presets.find((x) => x.id === sel.value); sel.value = ''; if (p) applyPreset(p); };
+    // Library presets fetch their source on first use.
+    const presetCode = async (p) => p.code ?? await p.load();
+    const applyPreset = async (p) => {
+      try { setCode(await presetCode(p)); }
+      catch (e) { logError(e.message); return { ok: false, error: e }; }
+      return recompile();
+    };
 
-    // Programmatic Faust surface used by WebMCP. Keep these operations on the
+    // Programmatic code surface used by WebMCP. Keep these operations on the
     // live node so they share the editor, stale state, compile errors and
     // dynamic-port rebuild path with the visible controls.
-    n.faustPresets = presets.map(({ id, label }) => ({ id, label }));
-    n.setFaustCode = setFaustCode;
-    n.setFaustPreset = (id) => {
-      const p = presets.find((x) => x.id === id);
-      if (!p) throw new Error(`no ${kind} Faust preset '${id}' — choose: ${presets.map((x) => x.id).join(', ')}`);
-      setFaustCode(p.code);
+    n.codePresets = presets.map(({ id, label }) => ({ id, label }));
+    n.setCode = setCode;
+    n.setPreset = async (id) => {
+      if (L.library) await L.library().catch(() => {});   // library ids resolve once loaded
+      const p = allPresets().find((x) => x.id === id);
+      if (!p) throw new Error(`no ${kind} ${L.name} preset '${id}' — choose: ${allPresets().map((x) => x.id).join(', ')}`);
+      setCode(await presetCode(p));
       return p;
     };
-    n.compileFaust = async () => {
+    n.compileCode = async () => {
       const result = await recompile();
       if (!result.ok) throw result.error;
       return result.spec;
     };
 
-    makeWindow(n, kind === 'generator' ? 'Faust generator' : 'Faust effect', body,
-      { help: () => Promise.resolve(FAUST_HELP), dragOut: { getWav: () => n.wav, getName: () => n.name || 'faust' } });
-    gemSelect(sel);
+    makeWindow(n, `${L.name} ${kind}`, body,
+      { help: () => Promise.resolve(L.help), dragOut: { getWav: () => n.wav, getName: () => n.name || lang } });
     rebuild();      // initial ports/params from the kind default (before compile)
     if (init?.wavB64) {
       try { n.setPreviewWav(b64ToBytes(init.wavB64)); }
-      catch (e) { logError('Faust preview restore failed: ' + e.message); }
+      catch (e) { logError(L.name + ' preview restore failed: ' + e.message); }
     } else if (n.waveCache) {
       drawWaveCache(wave, n.waveCache);
     }
     if (init?.stale) markStale();
-    n.faustReady = recompile({ restoring: !!init });    // compile loaded code for dynamic I/O; keep its cached audio
+    n.codeReady = recompile({ restoring: !!init });    // compile loaded code for dynamic I/O; keep its cached audio
     return n;
   }
 
@@ -2729,6 +2963,268 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       refreshAll();       // re-bound every row; on re-lock this is what clamps
       markDirty();
     };
+  }
+
+  // ---- SAF spatial nodes ------------------------------------------------------
+  function spatialRow(label, ...kids) {
+    return el('div', { style: 'display:flex;align-items:center;gap:8px;margin:6px 0' },
+      el('label', { textContent: label, style: 'min-width:6.8rem' }),
+      ...kids);
+  }
+  function spatialNum(n, key, label, opts = {}) {
+    const nf = numField({ value: n.spatial[key], width: opts.width || '4.2rem', min: opts.min ?? -360, max: opts.max ?? 360, step: opts.step ?? 1 }, (v) => {
+      n.spatial[key] = v;
+      markDirty();
+    });
+    return spatialRow(label, nf.wrap);
+  }
+  // Pre-schema-2 patches stored start/end angles and a matching linear envelope;
+  // fold those into a plain value and drop the redundant envelope.
+  function legacySpatialValue(init, startKey, endKey, fallback = 0) {
+    if (init?.[startKey] == null && init?.[endKey] == null) return fallback;
+    return Number(init[startKey] ?? init[endKey] ?? fallback);
+  }
+  function legacySpatialBounds(init, startKey, endKey, fallback = null) {
+    if (init?.[startKey] != null && init?.[endKey] != null) return [Number(init[startKey]), Number(init[endKey])];
+    return init?.schemaVersion == null ? fallback : null;
+  }
+  function isLegacySpatialEnvelope(env, bounds) {
+    if (!env || !bounds) return false;
+    const [a, b] = bounds;
+    const text = String(env.text || '').trim().replace(/\s+/g, ' ');
+    return env.vnorm === false && env.tnorm !== false && text === `0 ${a} 1 ${b}`;
+  }
+  function spatialPositionState(init = null, legacyDefaults = {}) {
+    const st = init?.state || init || {};
+    const values = {
+      azimuth: Number(st?.values?.azimuth ?? init?.azimuth ?? legacySpatialValue(init, 'startAzimuth', 'endAzimuth', 0)),
+      elevation: Number(st?.values?.elevation ?? init?.elevation ?? legacySpatialValue(init, 'startElevation', 'endElevation', 0)),
+    };
+    const envs = { ...(st?.envs || {}) };
+    if (isLegacySpatialEnvelope(envs.azimuth, legacySpatialBounds(init, 'startAzimuth', 'endAzimuth', legacyDefaults.azimuth))) delete envs.azimuth;
+    if (isLegacySpatialEnvelope(envs.elevation, legacySpatialBounds(init, 'startElevation', 'endElevation', legacyDefaults.elevation))) delete envs.elevation;
+    return { values, envs, envsOff: { ...(st?.envsOff || {}) } };
+  }
+  function spatialParamState(params, init = null) {
+    const st = init?.state || init || {};
+    const values = {};
+    for (const p of params) values[p.name] = Number(st?.values?.[p.name] ?? init?.[p.name] ?? p.default ?? 0);
+    return { values, envs: { ...(st?.envs || {}) }, envsOff: { ...(st?.envsOff || {}) } };
+  }
+  function spatialSettings(init = {}) {
+    const {
+      state: _state, simd: _simd,
+      startAzimuth: _sa, endAzimuth: _ea, startElevation: _se, endElevation: _ee,
+      ...rest
+    } = init || {};
+    return rest;
+  }
+  // Automatable angle rows (∿ envelope + breakpoint socket), laid out like an
+  // effect's parameter grid. Returns the installer for the inline sockets, which
+  // must run after makeWindow (makePort needs the window).
+  function appendSpatialParamRows(n, body, params) {
+    n.spatialParams = params;
+    const driven = {};
+    const sockets = [];
+    const grid = paramGrid();
+    body.appendChild(grid);
+    for (const p of params) {
+      const { row, setDriven, refreshEnv } = paramRow(n.state, p, { canEnv: true, dur: 1.5, onChange: markDirty,
+        fullScreen: (name) => openEnvelopeEditor(envKey(n.id, name)) });
+      registerEnv(n.id, p.name, refreshEnv);
+      grid.appendChild(row);
+      n.paramPorts.push({ name: 'param:' + p.name, kind: 'breakpoint', label: p.label });
+      driven[p.name] = setDriven;
+      sockets.push({ name: 'param:' + p.name, row });
+    }
+    fitParamGrid(grid);
+    n.setParamDriven = (portName, on) => driven[portName.slice('param:'.length)]?.(on);
+    return () => {
+      for (const s of sockets) {
+        const g = makePort(n, { name: s.name, kind: 'breakpoint', label: s.name.slice(6) }, 'in');
+        g.classList.add('rowport');
+        s.row.querySelector('.prow-label').prepend(g);
+        if (inEdge(patch, n.id, s.name)) n.setParamDriven(s.name, true);
+      }
+    };
+  }
+  // Several numbers on one row (room size, a position), each with a title tooltip.
+  function spatialNums(n, keys, label, opts = {}) {
+    const fields = keys.map(([key, tip]) => {
+      const nf = numField({ value: n.spatial[key], width: opts.width || '3rem', min: opts.min ?? 0, max: opts.max ?? 1, step: opts.step ?? 0.01 }, (v) => {
+        n.spatial[key] = v;
+        markDirty();
+      });
+      nf.wrap.title = tip;
+      return nf.wrap;
+    });
+    return spatialRow(label, ...fields);
+  }
+  function spatialSelect(n, key, label, options) {
+    const sel = el('select', {});
+    for (const [value, text] of options) sel.appendChild(el('option', { value, textContent: text }));
+    sel.value = String(n.spatial[key]);
+    sel.onchange = () => { n.spatial[key] = Number.isNaN(Number(sel.value)) ? sel.value : Number(sel.value); markDirty(); };
+    const row = spatialRow(label, sel);
+    const gs = gemSelect(sel);   // sel needs its parent first: gemSelect inserts the trigger after it
+    return { row, sel, sync: gs.sync };
+  }
+  function spatialOrderInput(n) {
+    const order = el('input', { type: 'text', value: n.spatial.order ?? '', placeholder: 'auto', style: 'width:4.2rem' });
+    order.oninput = () => { n.spatial.order = order.value.trim(); markDirty(); };
+    return spatialRow('Order', order);
+  }
+  function spatialHrirInput(n) {
+    const hrir = el('input', { type: 'text', value: n.spatial.hrirUrl || SAF_DEFAULT_HRIR_URL, spellcheck: false, style: 'width:100%' });
+    hrir.oninput = () => { n.spatial.hrirUrl = hrir.value.trim() || SAF_DEFAULT_HRIR_URL; markDirty(); };
+    return el('div', { style: 'margin:6px 0' },
+      el('label', { textContent: 'HRIR URL', style: 'display:block;margin-bottom:3px' }),
+      hrir);
+  }
+  function spatialLayoutControls(n) {
+    const sel = el('select', {});
+    for (const [value, text] of [['stereo', 'Stereo'], ['quad', 'Quad'], ['octagon', 'Octagon'], ['custom', 'Custom']]) {
+      sel.appendChild(el('option', { value, textContent: text }));
+    }
+    sel.value = n.spatial.layout || 'stereo';
+    const textarea = el('textarea', {
+      rows: 3, spellcheck: false,
+      value: n.spatial.speakerText || SPATIAL_LAYOUTS[n.spatial.layout] || SPATIAL_LAYOUTS.stereo,
+      style: 'width:100%;margin-top:4px',
+    });
+    const row = spatialRow('Layout', sel);
+    const gs = gemSelect(sel);
+    sel.onchange = () => {
+      n.spatial.layout = sel.value;
+      if (SPATIAL_LAYOUTS[sel.value]) {
+        n.spatial.speakerText = SPATIAL_LAYOUTS[sel.value];
+        textarea.value = n.spatial.speakerText;
+      }
+      markDirty();
+    };
+    textarea.oninput = () => {
+      n.spatial.layout = 'custom';
+      n.spatial.speakerText = textarea.value;
+      sel.value = 'custom';
+      gs.sync();
+      markDirty();
+    };
+    return el('div', { style: 'margin:6px 0' },
+      row,
+      el('div', { class: 'muted', style: 'font-size:13px;margin-bottom:2px', textContent: 'azimuth/elevation pairs, degrees' }),
+      textarea);
+  }
+  function spatialBlurb(text) {
+    return el('div', { class: 'muted', style: 'font-size:14px;margin-bottom:6px;max-width:260px', textContent: text });
+  }
+  function spatialNode(type, defaults, init, state) {
+    const n = { id: patch.nextId(), type, ...cascadePos(),
+      spatial: { ...defaults, ...spatialSettings(init), schemaVersion: SPATIAL_SCHEMA_VERSION },
+      inPorts: [{ name: 'in', kind: 'audio' }], outPort: { name: 'out', kind: 'audio' }, paramPorts: [] };
+    if (state) n.state = state;
+    return n;
+  }
+  function spawnSpatialVbap(init = null) {
+    const n = spatialNode('spatialVbap', VBAP_DEFAULT, init, spatialPositionState(init));
+    const dim = spatialSelect(n, 'dimension', 'Dimension', [['0', 'Auto'], ['2', '2D'], ['3', '3D']]);
+    const body = el('div', {},
+      spatialBlurb('Mono input to multichannel speaker feeds using SAF VBAP.'),
+      spatialLayoutControls(n),
+      dim.row);
+    const installSockets = appendSpatialParamRows(n, body, SPATIAL_POSITION_PARAMS);
+    body.append(spatialNum(n, 'updateIntervalMs', 'Update ms', { min: 1, max: 5000, step: 1 }));
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'vbap') });
+    installSockets();
+    return n;
+  }
+  function spawnSpatialBinauralPanner(init = null) {
+    const n = spatialNode('spatialBinauralPanner', BINAURAL_PANNER_DEFAULT, init, spatialPositionState(init));
+    const body = el('div', {},
+      spatialBlurb('Mono input to stereo binaural output using interpolated external SAF HRIRs.'),
+      spatialHrirInput(n));
+    const installSockets = appendSpatialParamRows(n, body, SPATIAL_POSITION_PARAMS);
+    body.append(spatialNum(n, 'updateIntervalMs', 'Update ms', { min: 1, max: 5000, step: 1 }));
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'binaural') });
+    installSockets();
+    return n;
+  }
+  function spawnSpatialHoaEncode(init = null) {
+    const n = spatialNode('spatialHoaEncode', HOA_ENCODE_DEFAULT, init, spatialPositionState(init, { azimuth: [-30, 30], elevation: [0, 0] }));
+    const norm = spatialSelect(n, 'norm', 'Norm', [['1', 'ACN/SN3D'], ['0', 'ACN/N3D']]);
+    const body = el('div', {},
+      spatialBlurb('Mono input to HOA channels using SAF real spherical harmonics.'),
+      spatialNum(n, 'order', 'Order', { min: 0, max: 10, step: 1 }),
+      norm.row);
+    const installSockets = appendSpatialParamRows(n, body, SPATIAL_POSITION_PARAMS);
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'hoa') });
+    installSockets();
+    return n;
+  }
+  function spawnSpatialHoaRotate(init = null) {
+    const n = spatialNode('spatialHoaRotate', HOA_ROTATE_DEFAULT, init, spatialParamState(SPATIAL_ROTATION_PARAMS, init));
+    const rotation = spatialSelect(n, 'rollPitchYaw', 'Rotation', [['0', 'Yaw/Pitch/Roll'], ['1', 'Roll/Pitch/Yaw']]);
+    const body = el('div', {},
+      spatialBlurb('HOA input to rotated HOA output using SAF spherical-harmonic rotation.'),
+      spatialOrderInput(n),
+      rotation.row);
+    const installSockets = appendSpatialParamRows(n, body, SPATIAL_ROTATION_PARAMS);
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'hoa-rotate') });
+    installSockets();
+    return n;
+  }
+  function spawnSpatialHoaBinaural(init = null) {
+    const n = spatialNode('spatialHoaBinaural', HOA_BINAURAL_DEFAULT, init, null);
+    const norm = spatialSelect(n, 'norm', 'Norm', [['1', 'ACN/SN3D'], ['0', 'ACN/N3D']]);
+    const body = el('div', {},
+      spatialBlurb('HOA input to stereo binaural output using an external SAF HRIR asset.'),
+      spatialOrderInput(n),
+      norm.row,
+      spatialHrirInput(n));
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'hoa-binaural') });
+    return n;
+  }
+  function spawnSpatialHoaDecode(init = null) {
+    const n = spatialNode('spatialHoaDecode', HOA_DECODE_DEFAULT, init, null);
+    const norm = spatialSelect(n, 'norm', 'Norm', [['1', 'ACN/SN3D'], ['0', 'ACN/N3D']]);
+    const body = el('div', {},
+      spatialBlurb('HOA input to speaker feeds using SAF SAD decoding.'),
+      spatialLayoutControls(n),
+      spatialOrderInput(n),
+      norm.row);
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'hoa-decode') });
+    return n;
+  }
+  function spawnSpatialConvolver(init = null) {
+    const n = spatialNode('spatialConvolver', CONVOLVER_DEFAULT, init, null);
+    n.inPorts.push({ name: 'ir', kind: 'audio', label: 'impulse response' });
+    const normalise = spatialSelect(n, 'normalise', 'IR level', [['1', 'Normalised'], ['0', 'As recorded']]);
+    const body = el('div', {},
+      spatialBlurb('Convolves the input with an impulse response cabled into the second (IR) input — reverbs, cabinets, rooms.'),
+      spatialNum(n, 'wet', 'Wet', { min: 0, max: 4, step: 0.01 }),
+      spatialNum(n, 'dry', 'Dry', { min: 0, max: 4, step: 0.01 }),
+      normalise.row);
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'convolved') });
+    return n;
+  }
+
+  function spawnSpatialRoom(init = null) {
+    const n = spatialNode('spatialRoom', ROOM_DEFAULT, init, spatialParamState(SPATIAL_ROOM_PARAMS, init));
+    const material = spatialSelect(n, 'material', 'Surfaces', Object.entries(ROOM_MATERIALS).map(([k, m]) => [k, m.label]));
+    const norm = spatialSelect(n, 'norm', 'Norm', [['1', 'ACN/SN3D'], ['0', 'ACN/N3D']]);
+    const body = el('div', {},
+      spatialBlurb('A mono source in a shoebox room, heard by an ambisonic microphone. SAF image-source model.'),
+      spatialNums(n, [['length', 'Length (m), back to front'], ['width', 'Width (m), right to left'], ['height', 'Height (m)']],
+        'Room (m)', { min: 1, max: 100, step: 0.1 }),
+      material.row,
+      spatialNum(n, 'irTime', 'Reverb (s)', { min: 0.05, max: 3, step: 0.05 }),
+      spatialNums(n, [['listenerX', 'Listener X: back wall 0 → front wall 1'], ['listenerY', 'Listener Y: right wall 0 → left wall 1'], ['listenerZ', 'Listener Z: floor 0 → ceiling 1']],
+        'Listener'),
+      spatialNum(n, 'order', 'HOA order', { min: 0, max: 7, step: 1 }),
+      norm.row);
+    const installSockets = appendSpatialParamRows(n, body, SPATIAL_ROOM_PARAMS);
+    makeWindow(n, SPATIAL_TITLES[n.type], body, { manual: true, dragOut: retainRenderedAudio(n, 'room') });
+    installSockets();
+    return n;
   }
 
   function spawnTransform(effectId, init = null) {
@@ -2993,6 +3489,12 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   }
 
   function spawnOutput(init = null) {
+    // The Output renders the patch, so it lives on the main patch: inside a
+    // sub-patcher, an Outlet is what carries a signal out.
+    if ((spawnInto !== undefined ? spawnInto : viewScope) != null) {
+      log('Output windows live on the main patch — inside a sub-patcher, add an Outlet');
+      return null;
+    }
     const pos = cascadePos();
     const n = { id: patch.nodes.size ? patch.nextId() : 'out', type: 'output', ...pos,
       inPorts: [{ name: 'in', kind: 'audio', accepts: ['audio', 'bank'] }], outPort: null,
@@ -3071,6 +3573,307 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     }
     if (init?.stale) n.markStale();
     return n;
+  }
+
+  // ---- sub-patchers ------------------------------------------------------------
+  // A Sub-patcher window holds a network of its own (see graph.js): its ports are
+  // the Inlet and Outlet windows inside it. Double-click it (or Open) to edit
+  // inside; the breadcrumb goes back up. Made with Edit ▸ Encapsulate.
+  const IO_KINDS = ['audio', 'spectral', 'bank', 'breakpoint'];
+  const subLabel = (n) => n?.name || 'Sub-patcher';
+  const descendantCount = (id) => childrenOf(id).reduce((k, c) => k + (c.type === 'inlet' || c.type === 'outlet' ? 0 : 1) + descendantCount(c.id), 0);
+  // Windows remember their size whenever it can be measured (a hidden one reads
+  // 0), so a thumbnail or a plan can still size a window on another level.
+  const measureNode = (n) => { if (n?.el?.offsetWidth) { n.w = n.el.offsetWidth; n.h = n.el.offsetHeight; } };
+
+  function spawnSubpatch(init = null) {
+    const pos = cascadePos();
+    const n = { id: patch.nextId(), type: 'subpatch', ...pos, inPorts: [], outPorts: [], outPort: null };
+    const thumb = el('canvas', { class: 'sub-thumb', title: 'Double-click to open' });
+    const openBtn = el('button', { type: 'button', textContent: 'Open ▸', title: 'Open this sub-patcher to edit what is inside' });
+    openBtn.onclick = () => showScope(n.id);
+    const info = el('span', { class: 'muted', style: 'font-size:13px' });
+    const body = el('div', {}, thumb, el('div', { style: 'display:flex;gap:8px;align-items:center' }, openBtn, info));
+    // Double-click the body or the picture to go in (the title bar's
+    // double-click is roll-up, as on every window).
+    body.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input, select, textarea')) return;
+      e.preventDefault(); e.stopPropagation();
+      showScope(n.id);
+    });
+    n.drawThumb = () => drawSubThumb(n, thumb, info);
+    makeWindow(n, 'Sub-patcher', body, { manual: true });
+    if (init?.sub) {
+      // Children spawn straight onto the sub-patcher's (hidden) level, and the
+      // inner cables are laid now rather than next frame, so the sub-patcher's
+      // ports exist by the time the caller cables into them.
+      const prev = spawnInto;
+      spawnInto = n.id;
+      try {
+        const { idMap } = spawnSpecs(init.sub.nodes || [], (s) => ({ x: s.x || 0, y: s.y || 0 }));
+        wireEdges(init.sub.edges, idMap);
+      } finally { spawnInto = prev; }
+    }
+    syncSubPorts(n);
+    requestAnimationFrame(() => n.drawThumb());
+    return n;
+  }
+
+  // An Inlet or Outlet: one port of the sub-patcher it sits in. io.name is the
+  // port's stable name (in1, out2…), kept when the window is renamed or moved,
+  // so cables on the parent survive; the window's own name labels the port.
+  function spawnIo(type, init = null) {
+    const scope = spawnInto !== undefined ? spawnInto : viewScope;
+    if (scope == null) { log(`${type === 'inlet' ? 'Inlets' : 'Outlets'} go inside a sub-patcher — open one first`); return null; }
+    const kind = IO_KINDS.includes(init?.kind) ? init.kind : 'audio';
+    const siblings = childrenOf(scope);
+    const prefix = type === 'inlet' ? 'in' : 'out';
+    const name = init?.name && init.name.startsWith(prefix) && !siblings.some((c) => c.io?.name === init.name) ? init.name : nextIoName(siblings, prefix);
+    const pos = cascadePos();
+    const n = { id: patch.nextId(), type, ...pos, io: { name, kind },
+      inPorts: type === 'outlet' ? [{ name: 'in', kind }] : [],
+      outPort: type === 'inlet' ? { name: 'out', kind } : null };
+    const body = el('div', { class: 'muted', style: 'font-size:14px;max-width:190px',
+      textContent: type === 'inlet' ? `${kind} in, from the sub-patcher’s ${name} socket` : `${kind} out, to the sub-patcher’s ${name} socket` });
+    makeWindow(n, type === 'inlet' ? 'Inlet' : 'Outlet', body, { manual: true });
+    syncSubPorts(node(scope));
+    return n;
+  }
+
+  // Rebuild a sub-patcher's sockets from the inlets / outlets inside it — after
+  // one is added, removed or renamed, and on leaving its level (they may have
+  // been re-ordered). Cables on a socket that has gone are dropped.
+  function syncSubPorts(sub) {
+    if (!sub?.el || sub.type !== 'subpatch') return;
+    const { inPorts, outPorts } = subPorts(childrenOf(sub.id));
+    const keepIn = new Set(inPorts.map((p) => p.name)), keepOut = new Set(outPorts.map((p) => p.name));
+    for (const e of [...patch.edges]) {
+      if ((e.to.node === sub.id && !keepIn.has(e.to.port)) || (e.from.node === sub.id && !keepOut.has(e.from.port))) removeEdge(e);
+    }
+    if (JSON.stringify([sub.inPorts, sub.outPorts]) === JSON.stringify([inPorts, outPorts])) return;
+    sub.inPorts = inPorts; sub.outPorts = outPorts;
+    sub.portsIn.innerHTML = ''; sub.portsOut.innerHTML = '';
+    for (const k of Object.keys(sub.portEl)) delete sub.portEl[k];
+    for (const p of inPorts) sub.portsIn.appendChild(makePort(sub, p, 'in'));
+    for (const p of outPorts) sub.portsOut.appendChild(makePort(sub, p, 'out'));
+    for (const e of patch.edges) {
+      if (e.to.node === sub.id) sub.portEl[e.to.port]?.classList.add('full');
+      if (e.from.node === sub.id) sub.portEl[e.from.port]?.classList.add('full');
+    }
+    syncPortHeight(sub);
+    requestAnimationFrame(() => updateCablesFor(sub.id));
+    persist();
+  }
+
+  // The sub-patcher's picture of what it holds, in the spirit of the minimap:
+  // its windows as blocks (inlets / outlets solid) joined by their cables,
+  // scaled to fit. Windows on a hidden level are drawn at their last measured
+  // size.
+  function drawSubThumb(sub, cvs, info) {
+    const kids = childrenOf(sub.id);
+    const inner = kids.filter((c) => c.type !== 'inlet' && c.type !== 'outlet').length;
+    info.textContent = `${inner} window${inner === 1 ? '' : 's'} inside`;
+    const W = cvs.clientWidth, H = cvs.clientHeight;
+    if (!W || !H) return;   // hidden itself — drawn when its level is shown
+    const dpr = window.devicePixelRatio || 1;
+    cvs.width = Math.round(W * dpr); cvs.height = Math.round(H * dpr);
+    const ctx = cvs.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (!kids.length) return;
+    for (const c of kids) measureNode(c);
+    const size = (c) => ({ w: c.w || 220, h: c.h || 120 });
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const c of kids) {
+      const { w, h } = size(c);
+      minX = Math.min(minX, c.x); minY = Math.min(minY, c.y); maxX = Math.max(maxX, c.x + w); maxY = Math.max(maxY, c.y + h);
+    }
+    const pad = 6;
+    const sc = Math.min((W - pad * 2) / Math.max(1, maxX - minX), (H - pad * 2) / Math.max(1, maxY - minY), 0.5);
+    const ox = (W - (maxX - minX) * sc) / 2, oy = (H - (maxY - minY) * sc) / 2;
+    const rect = new Map(kids.map((c) => {
+      const { w, h } = size(c);
+      return [c.id, { x: ox + (c.x - minX) * sc, y: oy + (c.y - minY) * sc, w: Math.max(3, w * sc), h: Math.max(3, h * sc), io: c.type === 'inlet' || c.type === 'outlet' }];
+    }));
+    const ink = cssVar('--ink');
+    ctx.strokeStyle = ink; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const e of patch.edges) {
+      const a = rect.get(e.from.node), b = rect.get(e.to.node);
+      if (!a || !b) continue;
+      ctx.moveTo(a.x + a.w, a.y + a.h / 2);
+      ctx.lineTo(b.x, b.y + b.h / 2);
+    }
+    ctx.stroke();
+    ctx.fillStyle = ink;
+    for (const r of rect.values()) {
+      ctx.globalAlpha = r.io ? 1 : 0.55;
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+    }
+    ctx.globalAlpha = 1;
+  }
+  addEventListener('themechange', () => { for (const n of scopeNodes()) n.drawThumb?.(); });
+
+  // ---- moving between levels -------------------------------------------------
+  // Each level remembers where you were looking (zoom + scroll), so going in and
+  // back out returns you to the same view.
+  const scopeViews = new Map();
+  const crumbs = el('nav', { class: 'sub-crumbs' });
+  crumbs.hidden = true;
+  document.body.appendChild(crumbs);
+  // The sub-patchers from the main patch down to `id`, outermost first.
+  function scopePath(id = viewScope) {
+    const path = [];
+    for (let s = id; s != null; s = parentOf(node(s))) path.unshift(s);
+    return path;
+  }
+  function renderBreadcrumb() {
+    crumbs.replaceChildren();
+    crumbs.hidden = viewScope == null;
+    if (viewScope == null) return;
+    const crumb = (label, id, current) => {
+      const b = el('button', { type: 'button', class: 'sub-crumb' + (current ? ' current' : ''), textContent: label });
+      if (current) b.disabled = true; else b.onclick = () => showScope(id);
+      crumbs.append(b);
+    };
+    crumb('Main', null, false);
+    for (const id of scopePath()) {
+      crumbs.append(el('span', { class: 'sub-crumb-sep', textContent: '▸' }));
+      crumb(subLabel(node(id)), id, id === viewScope);
+    }
+  }
+  // Show which windows and cables are on the level being viewed.
+  function applyScopeVisibility() {
+    for (const n of patch.nodes.values()) n.el?.classList.toggle('offscope', !inScope(n));
+    for (const e of patch.edges) e.pathEl.style.display = edgeScope(e) === viewScope ? '' : 'none';
+  }
+  // Go to a level: null is the main patch, else a sub-patcher's id.
+  function showScope(id) {
+    id = id ?? null;
+    if (id !== null && node(id)?.type !== 'subpatch') return;
+    if (id === viewScope) return;
+    for (const n of scopeNodes()) measureNode(n);   // sizes for the thumbnails, before they hide
+    scopeViews.set(viewScope, { zoom, left: desktop.scrollLeft, top: desktop.scrollTop });
+    const leaving = viewScope;
+    viewScope = id;
+    applyScopeVisibility();
+    clearSelection(); setFocus(null); hideInsertNow();
+    // The sub-patchers being left may have had inlets / outlets moved or renamed.
+    for (let s = leaving; s != null; s = parentOf(node(s))) syncSubPorts(node(s));
+    const v = scopeViews.get(id);
+    if (v) zoom = v.zoom;
+    content.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
+    growCanvas();
+    desktop.scrollLeft = v ? v.left : 0;
+    desktop.scrollTop = v ? v.top : 0;
+    // Windows drawn while hidden measured nothing: redraw what is now on show.
+    redrawAll(); redrawScopes();
+    for (const r of envRefreshers.values()) r();
+    for (const n of scopeNodes()) n.drawThumb?.();
+    renderBreadcrumb();
+  }
+  // Back to the main patch, forgetting the levels' views — for a new document.
+  function resetScope() {
+    viewScope = null;
+    scopeViews.clear();
+    renderBreadcrumb();
+  }
+  // Undo / redo reload the document, re-minting every id, so the level on
+  // screen is remembered as positions: at each level, the index of the
+  // sub-patcher among that level's windows (in saved order).
+  const levelNodes = (p) => [...patch.nodes.values()].filter((n) => n.type !== 'log' && parentOf(n) === p);
+  const scopeIndexPath = () => scopePath().map((id) => levelNodes(parentOf(node(id))).indexOf(node(id)));
+  function enterIndexPath(path) {
+    let p = null;
+    for (const i of path || []) {
+      const sub = levelNodes(p)[i];
+      if (!sub || sub.type !== 'subpatch') break;
+      p = sub.id;
+    }
+    if (p != null) showScope(p);
+  }
+
+  // ---- encapsulate / de-encapsulate ---------------------------------------------
+  // Both re-parent the live windows (see subpatch.js for the plans) rather than
+  // respawning them, so rendered previews, compiled code devices and their ports
+  // and cables come through intact. Each is one undo step.
+  function encapsulateSelection() {
+    const ids = effectiveSelection().filter((id) => node(id) && node(id).type !== 'log' && inScope(node(id)));
+    for (const n of scopeNodes()) measureNode(n);
+    const level = scopeNodes().filter((n) => n.type !== 'log');
+    const data = {
+      nodes: level.map((n) => ({ id: n.id, type: n.type, parent: parentOf(n), x: n.x, y: n.y, w: n.w, h: n.h, label: labelOf(n) })),
+      edges: patch.edges.filter((e) => edgeScope(e) === viewScope),
+    };
+    const plan = planEncapsulate(data, ids, (e) => portKind(node(e.from.node), e.from.port));
+    if (!plan.ok) { log('can’t encapsulate: ' + plan.reason); gemAlert(`Can’t encapsulate: ${plan.reason}.`); return null; }
+    hideInsertNow();
+    const sub = spawnSubpatch();
+    for (const e of plan.cut) removeEdge(e);
+    for (const id of plan.ids) {
+      const n = node(id);
+      n.parent = sub.id;
+      n.x = plan.moves[id].x; n.y = plan.moves[id].y; n.el.style.left = n.x + 'px'; n.el.style.top = n.y + 'px';
+    }
+    // Where the selection stood — slid clear of any window still there.
+    applyScopeVisibility();
+    placeNode(sub, plan.pos.x, plan.pos.y);
+    const sym = new Map([['$sub', sub.id]]);
+    const prev = spawnInto;
+    spawnInto = sub.id;
+    try {
+      for (const [type, list] of [['inlet', plan.inlets], ['outlet', plan.outlets]]) {
+        for (const p of list) {
+          const io = spawnIo(type, { name: p.name, kind: p.kind });
+          io.x = p.x; io.y = p.y; io.el.style.left = io.x + 'px'; io.el.style.top = io.y + 'px';
+          sym.set('$' + p.name, io.id);
+        }
+      }
+    } finally { spawnInto = prev; }
+    syncSubPorts(sub);
+    applyScopeVisibility();
+    const ref = (r) => ({ node: sym.get(r.node) || r.node, port: r.port });
+    for (const e of plan.add) addEdge(ref(e.from), ref(e.to));
+    setSelection([sub.id]);
+    growCanvas();
+    requestAnimationFrame(() => { sub.drawThumb(); redrawAll(); });
+    recordHistory();
+    // Publish the finished graph. The last autosave queued along the way may
+    // predate the re-parenting (with no boundary cables, nothing after it
+    // queues another), and it would land last and undo the encapsulation.
+    persist();
+    log(`encapsulated ${plan.ids.length} window${plan.ids.length === 1 ? '' : 's'} — ${plan.inlets.length} in, ${plan.outlets.length} out (double-click it to open)`);
+    return sub;
+  }
+  function deencapsulateSelection() {
+    const subs = effectiveSelection().map(node).filter((n) => n?.type === 'subpatch' && inScope(n));
+    if (!subs.length) { log('select a sub-patcher to de-encapsulate'); return; }
+    const restored = [];
+    for (const sub of subs) {
+      const all = [...patch.nodes.values()].filter((n) => n.type !== 'log');
+      for (const n of childrenOf(sub.id)) measureNode(n);
+      const data = { nodes: all.map((n) => ({ id: n.id, type: n.type, parent: parentOf(n), x: n.x, y: n.y, w: n.w, h: n.h, io: n.io })), edges: patch.edges };
+      const plan = planDeencapsulate(data, sub.id);
+      if (!plan.ok) { log('can’t de-encapsulate: ' + plan.reason); continue; }
+      hideInsertNow();
+      for (const e of plan.cut) removeEdge(e);
+      for (const id of plan.restored) {
+        const n = node(id);
+        n.parent = plan.parent;
+        n.x = plan.moves[id].x; n.y = plan.moves[id].y; n.el.style.left = n.x + 'px'; n.el.style.top = n.y + 'px';
+      }
+      removeNode(sub);   // takes its inlets and outlets with it
+      for (const e of plan.add) addEdge(e.from, e.to);
+      if (plan.merged) log(`de-encapsulate: ${plan.merged} cable${plan.merged === 1 ? '' : 's'} came out the same as another and ${plan.merged === 1 ? 'was' : 'were'} laid once`);
+      restored.push(...plan.restored);
+    }
+    applyScopeVisibility();
+    growCanvas();
+    requestAnimationFrame(redrawAll);
+    setSelection(restored);
+    recordHistory();
+    persist();   // as in encapsulateSelection: the last queued autosave must be this state
+    log(`de-encapsulated — ${restored.length} window${restored.length === 1 ? '' : 's'} back on this level`);
   }
 
   // ---- Log (a fixed bar docked above the sampler) --------------------------
@@ -3183,17 +3986,32 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       }
     }
     else if (n.type === 'transform') { b.effectId = n.effectId; b.state = { values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state), unlocked: n.state.unlocked || undefined }; }
-    else if (n.type === 'faust') {
-      b.faust = { kind: n.faustKind, code: n.code, values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state), stale: n.stale || undefined };
+    else if (isCodeNode(n)) {
+      // b.faust / b.csound: the device's language-specific block, same shape.
+      const c = b[n.type] = { kind: n.codeKind, code: n.code, values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state), open: Object.keys(n.state.open || {}).length ? { ...n.state.open } : undefined, stale: n.stale || undefined };
       if (embedAudio) {
-        addAudioState(b.faust, n.wav);
-        if (!n.wav && n.waveCache) b.faust.wave = n.waveCache;
+        addAudioState(c, n.wav);
+        if (!n.wav && n.waveCache) c.wave = n.waveCache;
       }
     }
     else if (n.type === 'rawTransform') b.raw = { ...n.raw };
+    else if (SPATIAL_TYPES.has(n.type)) {
+      b.spatial = { ...n.spatial };
+      if (n.state) b.state = { values: { ...n.state.values }, envs: { ...n.state.envs }, envsOff: parkedEnvs(n.state) };
+    }
     else if (n.type === 'breakpoint') b.bp = { ...axisFlags(n.bp), text: n.bp.text };
     else if (n.type === 'pick') b.pick = { values: { ...n.state.values } };
     else if (n.type === 'gather') b.gather = { inputs: n.inPorts.length };
+    else if (n.type === 'subpatch') {
+      // Nested on disk: the sub-patcher carries its own windows and cables.
+      const kids = childrenOf(n.id).filter((c) => c.type !== 'log');
+      const ids = new Set(kids.map((c) => c.id));
+      b.sub = {
+        nodes: kids.map((c) => serializeNode(c, embedAudio)),
+        edges: patch.edges.filter((e) => ids.has(e.from.node)).map((e) => ({ from: { ...e.from }, to: { ...e.to } })),
+      };
+    }
+    else if (n.type === 'inlet' || n.type === 'outlet') b.io = { ...n.io };
     else if (n.type === 'output') {
       b.output = { stale: n.stale || undefined };
       if (embedAudio) {
@@ -3211,8 +4029,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     return off && Object.keys(off).length ? { ...off } : undefined;
   }
   function serialize({ embedAudio = false } = {}) {
-    const nodes = [...patch.nodes.values()].filter((n) => n.type !== 'log').map((n) => serializeNode(n, embedAudio));
-    const edges = patch.edges.map((e) => ({ from: { ...e.from }, to: { ...e.to } }));
+    // The main patch's windows and cables; sub-patchers carry their own (serializeNode).
+    const nodes = [...patch.nodes.values()].filter((n) => n.type !== 'log' && parentOf(n) == null).map((n) => serializeNode(n, embedAudio));
+    const edges = patch.edges.filter((e) => edgeScope(e) == null).map((e) => ({ from: { ...e.from }, to: { ...e.to } }));
     const out = { app: 'cdp-web-patch', v: 1, tempo: getBpm(), nodes, edges };
     if (!isDefaultPvoc()) out.pvoc = getPvoc();   // only stored when changed; absent = CDP's 1024 / 3
     if (keyboardVisible()) out.sampler = true;   // only stored when shown; absent = hidden
@@ -3423,17 +4242,63 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       case 'generator': return genById[s.gen?.id] ? spawnGenerator(s.gen.id, { ...s.gen, values: s.gen.values || {}, envs: s.gen.envs || {} }) : null;
       case 'transform': return byId[s.effectId] ? spawnTransform(s.effectId, s.state) : null;
       case 'faust': return spawnFaust(s.faust?.kind || 'effect', { ...s.faust, values: s.faust?.values || {}, envs: s.faust?.envs || {} });
+      case 'csound': return spawnCsound(s.csound?.kind || 'effect', { ...s.csound, values: s.csound?.values || {}, envs: s.csound?.envs || {} });
       // legacy prototype node types (pre-unified Faust device)
       case 'faustGenerator': return spawnFaust('generator', { code: s.faust?.code, values: s.faust?.values || {}, envs: s.faust?.envs || {} });
       case 'faustEffect': return spawnFaust('effect', { code: s.faust?.code, values: s.faust?.values || {}, envs: s.faust?.envs || {} });
       case 'rawTransform': return spawnRaw(s.raw);
+      case 'spatialBinauralPanner': return spawnSpatialBinauralPanner({ ...(s.spatial || {}), state: s.state });
+      case 'spatialVbap': return spawnSpatialVbap({ ...(s.spatial || {}), state: s.state });
+      case 'spatialHoaEncode': return spawnSpatialHoaEncode({ ...(s.spatial || {}), state: s.state });
+      case 'spatialHoaRotate': return spawnSpatialHoaRotate({ ...(s.spatial || {}), state: s.state });
+      case 'spatialHoaBinaural': return spawnSpatialHoaBinaural(s.spatial);
+      case 'spatialHoaDecode': return spawnSpatialHoaDecode(s.spatial);
+      case 'spatialRoom': return spawnSpatialRoom({ ...(s.spatial || {}), state: s.state });
+      case 'spatialConvolver': return spawnSpatialConvolver(s.spatial);
       case 'breakpoint': return spawnBreakpoint(s.bp);
       case 'pvocAnalyse': return spawnPvoc('anal');
       case 'pvocResynth': return spawnPvoc('synth');
       case 'pick': return spawnPick(s.pick);
       case 'gather': return spawnGather(s.gather);
       case 'output': return spawnOutput(s.output);
+      case 'subpatch': return spawnSubpatch(s);
+      case 'inlet': return spawnIo('inlet', s.io);
+      case 'outlet': return spawnIo('outlet', s.io);
       default: return null;
+    }
+  }
+  // Spawn serialized windows (onto the current level, or spawnInto's) and place
+  // each where place(spec) says. Returns the old-id → new-id map, for wireEdges.
+  // Shared by loadPatch, pasteFragment and spawnSubpatch.
+  function spawnSpecs(specs, place) {
+    const idMap = new Map(), made = [];
+    for (const s of specs) {
+      const n = spawnFromSpec(s);
+      if (!n) { log('skipped node ' + s.type + (s.effectId ? ' (' + s.effectId + ')' : '')); continue; }
+      if (s.name) { n.name = s.name; applyTitle(n); }
+      const { x, y } = place(s);
+      n.x = x; n.y = y; n.el.style.left = x + 'px'; n.el.style.top = y + 'px';
+      if (s.shaded) { n.el.classList.add('shaded'); const sh = n.el.querySelector('.gwin-shade'); if (sh) sh.textContent = '▸'; }
+      idMap.set(s.id, n.id); made.push(n);
+    }
+    return { idMap, made };
+  }
+  // A Faust / Csound device's sockets beyond its first input (in2…, param:…)
+  // only exist once its code has compiled, which is async. A cable into one of
+  // those waits for the compile instead of being dropped; its promise goes on
+  // deferredWires, which the caller drains to know when the document is whole.
+  let deferredWires = [];
+  function wireEdges(edges, idMap) {
+    for (const e of edges || []) {
+      const from = { node: idMap.get(e.from.node), port: e.from.port };
+      const to = { node: idMap.get(e.to.node), port: e.to.port };
+      if (!from.node || !to.node) continue;
+      const t = node(to.node);
+      if (t?.codeReady && !portKind(t, to.port)) {
+        deferredWires.push(t.codeReady.then(() => { if (node(from.node) && node(to.node)) addEdge(from, to); }));
+        continue;
+      }
+      addEdge(from, to);
     }
   }
   // resetSample: drop the loaded sampler sample (for loading a *different* patch —
@@ -3452,26 +4317,16 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     // (a hand-edited file) falls back to the defaults rather than failing the load.
     try { setPvoc(data.pvoc); } catch (e) { setPvoc(null); logError(`ignored this patch's spectral settings — ${e.message}`); }
     for (const n of [...patch.nodes.values()]) if (n.type !== 'log') removeNode(n);
+    resetScope();   // the new document opens on its main patch
     if (resetSample) { lastResult = null; lastResultStale = false; lastResultLabel = ''; if (sampler) sampler.clearSample(); clearPatchHandle(); }   // resetSample ⇒ a different document, so Save must re-pick its file
     setKeyboardVisible(!!data.sampler);   // sampler dock travels with the patch (hidden unless stored)
     clearSelection();   // ids are re-minted below, so any current selection is stale
     cascade = 0;
-    const idMap = new Map();
-    for (const s of data.nodes) {
-      const n = spawnFromSpec(s);
-      if (!n) { log('skipped node ' + s.type + (s.effectId ? ' (' + s.effectId + ')' : '')); continue; }
-      if (s.name) { n.name = s.name; applyTitle(n); }
-      n.x = s.x; n.y = s.y; n.el.style.left = s.x + 'px'; n.el.style.top = s.y + 'px';
-      if (s.shaded) { n.el.classList.add('shaded'); const sh = n.el.querySelector('.gwin-shade'); if (sh) sh.textContent = '▸'; }
-      idMap.set(s.id, n.id);
-    }
+    const { idMap } = spawnSpecs(data.nodes, (s) => ({ x: s.x, y: s.y }));
     // ports need a layout pass before cables can be drawn to them
     requestAnimationFrame(() => {
-      for (const e of data.edges || []) {
-        const from = { node: idMap.get(e.from.node), port: e.from.port };
-        const to = { node: idMap.get(e.to.node), port: e.to.port };
-        if (from.node && to.node) addEdge(from, to);
-      }
+      wireEdges(data.edges, idMap);
+      const waits = deferredWires.splice(0);   // cables (here or inside sub-patchers) waiting on a compile
       // Windows now have real sizes; auto-arrange when asked (e.g. recipes, whose
       // saved positions don't account for the inserted PVOC nodes / window widths).
       if (arrange) applyAutoLayout({ scroll: !fit }); else growCanvas();
@@ -3479,12 +4334,17 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       // frame so it measures the finished layout rather than the imported x/y.
       if (fit) requestAnimationFrame(zoomToFit);
       redrawAll();
-      recordHistory();   // seed/refresh the undo baseline (deduped for undo/redo)
+      if (options.scopePath?.length) enterIndexPath(options.scopePath);   // undo / redo stay on the level they were on
       log(`loaded patch — ${idMap.size} windows, ${(data.edges || []).length} cables`);
-      if (loadSerial === patchLoadSerial) {
+      // The transaction ends once every cable is down, so the history baseline
+      // and the published graph are the whole document.
+      const finish = () => {
+        if (loadSerial !== patchLoadSerial) return;   // a newer load took over
+        recordHistory();   // seed/refresh the undo baseline (deduped for undo/redo)
         applyingPatch = false;
         persist();        // publish one complete graph after the restore transaction
-      }
+      };
+      if (waits.length) Promise.all(waits).then(finish); else finish();
     });
   }
   // ---- copy / paste a sub-graph --------------------------------------------
@@ -3539,23 +4399,15 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     } else {
       const off = 28 * (++pasteCascade); dx = off; dy = off;
     }
-    const idMap = new Map(); const newIds = [];
-    for (const s of frag.nodes) {
-      const n = spawnFromSpec(s);
-      if (!n) { log('skipped ' + s.type); continue; }
-      if (s.name) { n.name = s.name; applyTitle(n); }
-      n.x = Math.max(0, (s.x || 0) + dx); n.y = Math.max(0, (s.y || 0) + dy); n.el.style.left = n.x + 'px'; n.el.style.top = n.y + 'px';
-      if (s.shaded) { n.el.classList.add('shaded'); const sh = n.el.querySelector('.gwin-shade'); if (sh) sh.textContent = '▸'; }
-      idMap.set(s.id, n.id); newIds.push(n.id);
-    }
+    const { idMap, made } = spawnSpecs(frag.nodes, (s) => ({ x: Math.max(0, (s.x || 0) + dx), y: Math.max(0, (s.y || 0) + dy) }));
+    const newIds = made.map((n) => n.id);
+    if (viewScope != null) syncSubPorts(node(viewScope));   // pasted inlets / outlets are ports now, in their places
     requestAnimationFrame(() => {                  // ports need a layout pass before cables draw
-      for (const e of frag.edges || []) {
-        const from = { node: idMap.get(e.from.node), port: e.from.port }, to = { node: idMap.get(e.to.node), port: e.to.port };
-        if (from.node && to.node) addEdge(from, to);
-      }
+      wireEdges(frag.edges, idMap);
       growCanvas(); redrawAll(); setSelection(newIds);
-      recordHistory();                             // one deterministic undo entry
       log(`pasted ${newIds.length} window${newIds.length === 1 ? '' : 's'}`);
+      // one deterministic undo entry, once any cable waiting on a compile is down
+      Promise.all(deferredWires.splice(0)).then(() => recordHistory());
     });
   }
   async function openPatch() {
@@ -3616,14 +4468,16 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // An id-independent fingerprint: loadPatch re-mints node ids, so compare logical
   // structure (ids stripped, edges keyed by node order) — otherwise every restore
   // would look like a new state and undo/redo would never converge.
+  // Sub-patchers nest their own nodes and edges, so this recurses.
+  function histLevel(nodes, edges) {
+    const order = new Map(nodes.map((n, i) => [n.id, i]));
+    return {
+      nodes: nodes.map(({ id, ...rest }) => (rest.sub ? { ...rest, sub: histLevel(rest.sub.nodes || [], rest.sub.edges || []) } : rest)),
+      edges: (edges || []).map((e) => ({ f: [order.get(e.from.node), e.from.port], t: [order.get(e.to.node), e.to.port] })),
+    };
+  }
   function histKey(data) {
-    const order = new Map(data.nodes.map((n, i) => [n.id, i]));
-    return JSON.stringify({
-      tempo: data.tempo,
-      pvoc: data.pvoc,
-      nodes: data.nodes.map(({ id, ...rest }) => rest),
-      edges: data.edges.map((e) => ({ f: [order.get(e.from.node), e.from.port], t: [order.get(e.to.node), e.to.port] })),
-    });
+    return JSON.stringify({ tempo: data.tempo, pvoc: data.pvoc, ...histLevel(data.nodes, data.edges) });
   }
   // Push a snapshot unless it's logically identical to the current one (so an
   // undo/redo's own loadPatch never creates a spurious entry, preserving redo).
@@ -3637,8 +4491,8 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   }
   const canUndo = () => histIndex > 0;
   const canRedo = () => histIndex < history.length - 1;
-  function undo() { if (!canUndo()) return; histIndex--; loadPatch(JSON.parse(history[histIndex].snap)); log('undo'); }
-  function redo() { if (!canRedo()) return; histIndex++; loadPatch(JSON.parse(history[histIndex].snap)); log('redo'); }
+  function undo() { if (!canUndo()) return; const scopePath = scopeIndexPath(); histIndex--; loadPatch(JSON.parse(history[histIndex].snap), { scopePath }); log('undo'); }
+  function redo() { if (!canRedo()) return; const scopePath = scopeIndexPath(); histIndex++; loadPatch(JSON.parse(history[histIndex].snap), { scopePath }); log('redo'); }
   function readSaved() {
     // Plugin mode: the host restores the graph by pushing it via CDPLoadGraph (see
     // the graph handler at boot), so never restore from shared localStorage here.
@@ -3651,6 +4505,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     setPvoc(null);   // a fresh patch analyses at the defaults
     clearPatchHandle();
     for (const n of [...patch.nodes.values()]) if (n.type !== 'log') removeNode(n);
+    resetScope();
     cascade = 0;
     // Drop the previous patch's rendered result so the sampler doesn't keep
     // replaying it (it's re-pushed whenever the keyboard is shown).
@@ -3708,11 +4563,14 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     { label: 'Undo', disabled: !canUndo(), action: () => undo() },
     { label: 'Redo', disabled: !canRedo(), action: () => redo() },
     { sep: true },
-    { label: 'Select all', action: () => setSelection([...patch.nodes.values()].filter((n) => n.type !== 'log').map((n) => n.id)) },
+    { label: 'Select all', action: () => setSelection(scopeNodes().filter((n) => n.type !== 'log').map((n) => n.id)) },
     { label: 'Copy', disabled: !effectiveSelection().length, action: () => copySelection() },
     { label: 'Cut', disabled: !effectiveSelection().length, action: () => { copySelection(); deleteSelection(); } },
     { label: 'Paste', disabled: !clipboard, action: () => paste() },
     { label: 'Delete', disabled: !effectiveSelection().length, action: () => deleteSelection() },
+    { sep: true },
+    { label: `Encapsulate  (${modKey}G)`, disabled: !effectiveSelection().length, action: () => encapsulateSelection() },
+    { label: `De-encapsulate  (${modKey}⇧G)`, disabled: !effectiveSelection().some((id) => node(id)?.type === 'subpatch'), action: () => deencapsulateSelection() },
     { sep: true },
     { label: 'Arrange nodes', action: () => applyAutoLayout() },
   ]);
@@ -3726,6 +4584,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
     else if (k === 'y') { e.preventDefault(); redo(); }
     else if (k === 'l') { e.preventDefault(); applyAutoLayout(); }
+    else if (k === 'g') { e.preventDefault(); e.shiftKey ? deencapsulateSelection() : encapsulateSelection(); }   // overrides the browser's Find next
     else if (k === '=' || k === '+') { e.preventDefault(); zoomBy(1.2); }   // ⌘/Ctrl +  → zoom in
     else if (k === '-' || k === '_') { e.preventDefault(); zoomBy(1 / 1.2); }   // ⌘/Ctrl −  → zoom out
     else if (k === '0') { e.preventDefault(); setZoom(1); }                  // ⌘/Ctrl 0  → reset
@@ -3735,7 +4594,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       if (k === 'c') copySelection();
       else if (k === 'v') paste();
       else if (k === 'x') { copySelection(); deleteSelection(); }
-      else setSelection([...patch.nodes.values()].filter((n) => n.type !== 'log').map((n) => n.id));
+      else setSelection(scopeNodes().filter((n) => n.type !== 'log').map((n) => n.id));
     }
   });
   // The Output to act on for the spacebar transport: the focused Output if one is
@@ -3826,7 +4685,13 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const tag = (ae?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || ae?.isContentEditable) return;
     if (ae?.closest?.('[popover]')) return;   // a dropdown / dialog is open
-    if (e.key === 'Escape') { if (selection.size) { e.preventDefault(); clearSelection(); } return; }
+    // Escape clears the selection first; with nothing selected it leaves the
+    // sub-patcher on screen for the level above.
+    if (e.key === 'Escape') {
+      if (selection.size) { e.preventDefault(); clearSelection(); }
+      else if (viewScope != null) { e.preventDefault(); showScope(parentOf(node(viewScope))); }
+      return;
+    }
     if (!effectiveSelection().length) return;
     e.preventDefault();
     deleteSelection();
@@ -3834,8 +4699,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // Generate menu: CDP synthesis programs as audio-output-only Generator nodes.
   if ($('m-generate')) dropdown($('m-generate'), () => [
     ...GENERATORS.map((g) => ({ label: g.label, action: () => spawnGenerator(g.id) })),
-    { sep: true },   // a rule, not a group header — the Faust devices aren't CDP programs
+    { sep: true },   // a rule, not a group header — the code devices aren't CDP programs
     { label: 'Faust generator', action: () => spawnFaust('generator') },
+    { label: 'Csound generator', action: () => spawnCsound('generator') },
   ]);
   // Process menu: a breakpoint-envelope generator + the sound-domain effects.
   // (The raw-CLI escape hatch lives in File, with the other Add… commands.)
@@ -3853,8 +4719,20 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       // ▣ marks bank machinery: the effect produces or consumes a set of sounds
       for (const e of sound) items.push({ label: e.label + (e.multiOut || e.variadicInputs || e.mixChain?.multiInput ? ' ▣' : ''), action: () => spawnTransform(e.id) });
     }
-    items.push({ sep: true });   // a rule, not a group header — Faust isn't a CDP category
+    items.push({ sep: true });   // a rule, not a group header — the code devices aren't a CDP category
     items.push({ label: 'Faust effect', action: () => spawnFaust('effect') });
+    items.push({ label: 'Csound effect', action: () => spawnCsound('effect') });
+    if (spatialEnabled()) {
+      items.push({ group: 'Spatial Audio Framework' });
+      items.push({ label: 'SAF Binaural Panner', action: () => spawnSpatialBinauralPanner() });
+      items.push({ label: 'SAF VBAP Panner', action: () => spawnSpatialVbap() });
+      items.push({ label: 'SAF HOA encode', action: () => spawnSpatialHoaEncode() });
+      items.push({ label: 'SAF HOA rotate', action: () => spawnSpatialHoaRotate() });
+      items.push({ label: 'SAF HOA binaural', action: () => spawnSpatialHoaBinaural() });
+      items.push({ label: 'SAF HOA decode', action: () => spawnSpatialHoaDecode() });
+      items.push({ label: 'SAF Room', action: () => spawnSpatialRoom() });
+      items.push({ label: 'SAF Convolver', action: () => spawnSpatialConvolver() });
+    }
     return items;
   });
   // PVOC menu: the domain I/O bridges at the top, then every spectral process
@@ -3902,12 +4780,12 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       { sep: true },
     ];
     const windows = [];
-    for (const n of patch.nodes.values()) if (n.type !== 'log') {
+    for (const n of scopeNodes()) if (n.type !== 'log') {
       windows.push({ label: n.name ? `${n.name} (${titleOf(n)})` : titleOf(n), action: () => revealNode(n) });
     }
     windows.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }));
     items.push(...windows);
-    if (patch.nodes.size === 0) items.push({ label: '(no windows)', disabled: true });
+    if (!windows.length) items.push({ label: '(no windows)', disabled: true });
     return items;
   });
   // The local audio store, laid out for inspection: what a browser session has
@@ -4031,6 +4909,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   }
   if ($('m-options')) dropdown($('m-options'), () => [
     { label: 'Auto Render', checked: autoRender, action: () => setAutoRender(!autoRender) },
+    { label: 'SAF spatial audio', checked: spatialEnabled(), action: () => setSpatialEnabled(!spatialEnabled()) },
     { label: 'Sample rate', submenu: () => SR_CHOICES.map((sr) => ({ label: `${sr} Hz`, checked: sessionRate === sr, action: () => setSampleRate(sr) })) },
     { label: `Tempo: ${getBpm()} BPM…`, action: () => setTempoDialog() },
     { label: `Spectral analysis: ${getPvoc().points} / ${getPvoc().overlap}`, submenu: spectralMenu },
@@ -4106,6 +4985,13 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const pvA = add('PVOC Analyse', 'PVOC', () => spawnPvoc('anal'), 'spectral fft analysis audio to spectral');
     const pvS = add('PVOC Resynthesise', 'PVOC', () => spawnPvoc('synth'), 'spectral fft resynthesis spectral to audio');
     const raw = add('Raw CDP process…', 'Raw', () => spawnRaw(), 'cli command custom');
+    // Inside a sub-patcher, its sockets: one Inlet / Outlet per kind of signal.
+    if (viewScope != null) {
+      for (const kind of IO_KINDS) {
+        add(`Inlet (${kind})`, 'Sub-patcher', () => spawnIo('inlet', { kind }), `inlet input socket port sub-patcher ${kind}`);
+        add(`Outlet (${kind})`, 'Sub-patcher', () => spawnIo('outlet', { kind }), `outlet output socket port sub-patcher ${kind}`);
+      }
+    }
     // Pin the audio-file source + the raw escape hatch + the PVOC I/O to the top
     // of the unfiltered list, in this order, with a divider under the group. The
     // source/raw pair matches the File menu's Add… group.
@@ -4114,6 +5000,24 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     add('Faust generator', 'Faust', () => spawnFaust('generator'), 'faust dsp synth code program');
     const ffx = add('Faust effect', 'Faust', () => spawnFaust('effect'), 'faust dsp effect code program');
     ffx.insert = true; ffx.insertKind = 'audio';   // splice onto an audio cable like other audio effects
+    add('Csound generator', 'Csound', () => spawnCsound('generator'), 'csound csd orchestra score synth code program script');
+    const cfx = add('Csound effect', 'Csound', () => spawnCsound('effect'), 'csound csd orchestra effect code program script');
+    cfx.insert = true; cfx.insertKind = 'audio';
+    if (spatialEnabled()) {
+      for (const [label, make, extra] of [
+        ['SAF Binaural Panner', spawnSpatialBinauralPanner, 'binaural panner hrir headphones stereo gesture'],
+        ['SAF VBAP Panner', spawnSpatialVbap, 'ambisonic speaker panner vbap gesture'],
+        ['SAF HOA encode', spawnSpatialHoaEncode, 'ambisonic hoa encode bformat ambix sn3d'],
+        ['SAF HOA rotate', spawnSpatialHoaRotate, 'ambisonic hoa rotate yaw pitch roll bformat ambix'],
+        ['SAF HOA binaural', spawnSpatialHoaBinaural, 'ambisonic hoa binaural decode hrir headphones stereo bformat ambix'],
+        ['SAF HOA decode', spawnSpatialHoaDecode, 'ambisonic hoa decode speaker sad'],
+        ['SAF Room', spawnSpatialRoom, 'room reverb shoebox image source reflections acoustics simulation ambisonic hoa'],
+        ['SAF Convolver', spawnSpatialConvolver, 'convolution convolve impulse response ir reverb cabinet fft partitioned true stereo'],
+      ]) {
+        const it = add(label, 'SAF', () => make(), `${extra} spatial wasm saf`);
+        it.insert = true; it.insertKind = 'audio';
+      }
+    }
     for (const [cat, list] of effectsByCategory()) {
       for (const e of list) {
         const spectral = e.domain === 'spectral' && !e.pipeline;
@@ -4249,7 +5153,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     n.el.style.left = n.x + 'px'; n.el.style.top = n.y + 'px';
     removeEdge(edge);
     const inPort = n.inPorts?.[0]?.name || 'in';
-    const outPort = n.outPort?.name || 'out';
+    const outPort = outPortsOf(n)[0]?.name || 'out';
     addEdge(from, { node: n.id, port: inPort });
     addEdge({ node: n.id, port: outPort }, to);
     updateCablesFor(n.id); persist();
@@ -4269,15 +5173,21 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const cx = e.clientX, cy = e.clientY;
     const r = canvas.getBoundingClientRect();
     const pt = { x: (cx - r.left) / zoom, y: (cy - r.top) / zoom };   // canvas-unit anchor for Paste here
+    const ioMenu = (type) => IO_KINDS.map((kind) => ({ label: kind, action: () => { if (spawnAt(() => spawnIo(type, { kind }), cx, cy)) recordHistory(); } }));
     openMenuAt(cx, cy, () => [
       { label: 'Add node…', action: () => openQuickAdd(cx, cy) },
+      ...(viewScope != null ? [
+        { label: 'Add inlet', submenu: () => ioMenu('inlet') },
+        { label: 'Add outlet', submenu: () => ioMenu('outlet') },
+      ] : []),
       { label: 'Paste here', disabled: !clipboard, action: () => paste(pt) },
       { sep: true },
-      { label: `Select all  (${modKey}A)`, action: () => setSelection([...patch.nodes.values()].filter((n) => n.type !== 'log').map((n) => n.id)) },
+      { label: `Select all  (${modKey}A)`, action: () => setSelection(scopeNodes().filter((n) => n.type !== 'log').map((n) => n.id)) },
       { label: `Arrange nodes  (${modKey}L)`, action: () => applyAutoLayout() },
       { sep: true },
       { label: 'Zoom to fit', action: () => zoomToFit() },
       { label: `Reset zoom  (${modKey}0)`, disabled: zoom === 1, action: () => setZoom(1) },
+      ...(viewScope != null ? [{ sep: true }, { label: `Up to ${parentOf(node(viewScope)) == null ? 'the main patch' : subLabel(node(parentOf(node(viewScope))))}`, action: () => showScope(parentOf(node(viewScope))) }] : []),
     ]);
   });
   // ---- marquee (rubber-band) selection on the empty canvas ------------------
@@ -4322,7 +5232,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       const l = Math.min(x0, x1) / zoom, t = Math.min(y0, y1) / zoom, R = Math.max(x0, x1) / zoom, B = Math.max(y0, y1) / zoom;
       const hit = [];
       for (const m of patch.nodes.values()) {
-        if (!m.el || m.type === 'log') continue;
+        if (!m.el || m.type === 'log' || !inScope(m)) continue;
         if (m.x <= R && m.x + m.el.offsetWidth >= l && m.y <= B && m.y + m.el.offsetHeight >= t) hit.push(m.id);   // AABB overlap
       }
       if (additive) { for (const id of hit) selection.add(id); syncSelectionClass(); if (hit.length) setFocus(hit[hit.length - 1]); }
@@ -4336,11 +5246,12 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
 
   const titleOf = (n) => ({
     source: 'Source', output: 'Output', pvocAnalyse: 'PVOC Analyse', pvocResynth: 'PVOC Resynthesise', breakpoint: 'Breakpoint',
-    pick: 'Pick', gather: 'Gather',
+    pick: 'Pick', gather: 'Gather', subpatch: 'Sub-patcher', inlet: 'Inlet', outlet: 'Outlet',
   }[n.type]) || (n.type === 'transform' ? byId[n.effectId].label
     : n.type === 'generator' ? (genById[n.genId]?.label || 'Generator')
-    : n.type === 'faust' ? (n.faustKind === 'generator' ? 'Faust generator' : 'Faust effect')
-    : n.type === 'rawTransform' ? 'Raw: ' + n.raw.program : n.type);
+    : isCodeNode(n) ? `${CODE_LANGS[n.type].name} ${n.codeKind === 'generator' ? 'generator' : 'effect'}`
+    : n.type === 'rawTransform' ? 'Raw: ' + n.raw.program
+    : SPATIAL_TITLES[n.type] || n.type);
 
   // ---- boot -----------------------------------------------------------------
   // Measure the menu bar live so the desktop's bottom meets the docks exactly
@@ -4404,6 +5315,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     const loadSerial = ++patchLoadSerial;
     applyingPatch = true;
     for (const n of [...patch.nodes.values()]) if (n.type !== 'log') removeNode(n);
+    resetScope();
     const s = spawnSource(); s.x = 30; s.y = 20; s.el.style.left = '30px'; s.el.style.top = '20px';
     const o = spawnOutput(); o.x = 560; o.y = 20; o.el.style.left = '560px'; o.el.style.top = '20px';
     if (loadSerial === patchLoadSerial) applyingPatch = false;
@@ -4460,13 +5372,23 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
   // Where a node's parameter definitions live: the catalog for effects and
   // generators, the compiled control list for a Faust device (plus its Duration
   // row when it's a generator), the built-in Item row for Pick.
+  // The live code-device node `id`, optionally of one language.
+  function codeNode(id, lang = null) {
+    const n = patch.nodes.get(id);
+    if (!n) throw new Error(`no node '${id}'`);
+    if (!isCodeNode(n) || (lang && n.type !== lang)) {
+      throw new Error(`node '${id}' is not a ${lang ? CODE_LANGS[lang].name : 'Faust or Csound'} node`);
+    }
+    return n;
+  }
   function paramDefsOf(n) {
     if (n.type === 'transform') return byId[n.effectId]?.params || [];
     if (n.type === 'generator') return genById[n.genId]?.params || [];
-    if (n.type === 'faust') {
+    if (isCodeNode(n)) {
       return [...(n.params || []), ...(n.nIn === 0 ? [{ name: 'dur', label: 'Duration (s)' }] : [])];
     }
     if (n.type === 'pick') return [{ name: 'index', label: 'Item' }];
+    if (SPATIAL_TYPES.has(n.type)) return n.spatialParams || [];
     return [];
   }
   // Set one parameter programmatically, through the same widgets a user drives —
@@ -4515,7 +5437,7 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       return r;
     };
     const from = norm(fromRef), to = norm(toRef);
-    if (!from.port) from.port = node(from.node).outPort?.name || 'out';
+    if (!from.port) from.port = outPortsOf(node(from.node))[0]?.name || 'out';
     if (!to.port) {
       const inputs = (node(to.node).inPorts || []).map((p) => p.name);
       to.port = inputs.find((pn) => validateConnection(patch, from, { node: to.node, port: pn }).ok) || inputs[0] || 'in';
@@ -4590,24 +5512,14 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
       ta.value = text;
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     },
-    setFaustCode: (id, code) => {
-      const n = node(id);
-      if (!n) throw new Error(`no node '${id}'`);
-      if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
-      return n.setFaustCode(code);
-    },
-    setFaustPreset: (id, preset) => {
-      const n = node(id);
-      if (!n) throw new Error(`no node '${id}'`);
-      if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
-      return n.setFaustPreset(preset);
-    },
-    compileFaust: async (id) => {
-      const n = node(id);
-      if (!n) throw new Error(`no node '${id}'`);
-      if (n.type !== 'faust') throw new Error(`node '${id}' is not a Faust node`);
-      return await n.compileFaust();
-    },
+    // Code devices (Faust / Csound). `lang`, when given, also checks the
+    // node's language so a tool can't edit Faust through the Csound surface.
+    setCode: (id, code, lang = null) => codeNode(id, lang).setCode(code),
+    setCodePreset: (id, preset, lang = null) => codeNode(id, lang).setPreset(preset),
+    compileCode: async (id, lang = null) => await codeNode(id, lang).compileCode(),
+    setFaustCode: (id, code) => codeNode(id, 'faust').setCode(code),
+    setFaustPreset: (id, preset) => codeNode(id, 'faust').setPreset(preset),
+    compileFaust: async (id) => await codeNode(id, 'faust').compileCode(),
     newPatch,
     reveal: (id) => { const n = node(id); if (n) revealNode(n); },
     bpm: getBpm,
@@ -4643,7 +5555,9 @@ export function startPatcher(cdp, audioCtx, sampler = null) {
     // existing empty source (e.g. the default one) if present, else the first
     // source, else create one — so embedding never leaves a stray empty source.
     setSource: (wav, name) => {
-      const sources = [...patch.nodes.values()].filter((n) => n.type === 'source');
+      // Main-patch Sources first: the host's audio belongs at the top level.
+      const sources = [...patch.nodes.values()].filter((n) => n.type === 'source')
+        .sort((a, b) => (parentOf(a) == null ? 0 : 1) - (parentOf(b) == null ? 0 : 1));
       const target = sources.find((n) => !n.source || !n.source.wav) || sources[0];
       if (target && target.setWav) { target.setWav(wav, name); return target; }
       return promoteToSource(wav, name);

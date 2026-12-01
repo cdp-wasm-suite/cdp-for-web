@@ -1,0 +1,27 @@
+{
+  "format": "SAFHRIR1",
+  "version": 1,
+  "byteOrder": "little-endian",
+  "source": "SAF built-in Genelec Aural ID KEMAR default HRIR set",
+  "sourceFile": "framework/modules/saf_hrir/saf_default_hrirs.c",
+  "layout": {
+    "code": 0,
+    "hrirs": "float32[nDirs][2][hrirLength]",
+    "directions": "float32[nDirs][azimuthDeg,elevationDeg]"
+  },
+  "nDirs": 836,
+  "nEars": 2,
+  "hrirLength": 256,
+  "sampleRate": 48000,
+  "byteOffsets": {
+    "header": 0,
+    "hrirs": 32,
+    "directions": 1712160
+  },
+  "byteLengths": {
+    "header": 32,
+    "hrirs": 1712128,
+    "directions": 6688
+  },
+  "sha256": "ceab0076f63d1fb6474d7c24f974a33a3cfebbbc9ac5024e62f5e30c7115aa34"
+}

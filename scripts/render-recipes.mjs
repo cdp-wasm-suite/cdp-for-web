@@ -37,6 +37,7 @@ function flow(recipe) {
     if (n.type === 'output') return 'Output';
     if (n.type === 'source') return n.source?.name ? `${n.source.name}.wav` : 'Source (file)';
     if (n.type === 'faust') return `Faust ${n.faust?.kind || ''}`.trim();
+    if (n.type === 'csound') return `Csound ${n.csound?.kind || ''}`.trim();
     if (n.type === 'pick') return 'Pick';
     if (n.type === 'gather') return 'Gather';
     return n.type;

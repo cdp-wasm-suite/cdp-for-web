@@ -29,7 +29,8 @@ connections between offline processes - not realtime signals or messages.
   clears the selection.
 - **Drop files from your computer** straight onto the desktop: an **audio file**
   becomes a Source window with the sound loaded, a **Faust `.dsp` file**
-  becomes a Faust device (compiled, sliders built), and a **`.cdp` patch file**
+  becomes a Faust device (compiled, sliders built), a **Csound `.csd` file**
+  becomes a Csound device, and a **`.cdp` patch file**
   opens as the new patch (see [saving & sharing](sharing.md)).
 
 Every process in those menus is one *mode* of one CDP program, with its arguments
@@ -147,7 +148,7 @@ touchscreen; **long press** stands in for a right-click):
 ## Play and Loop
 
 Nodes that *hold a sound* carry a transport — a **▶ Play** button and a **⟳
-Loop** toggle: **Source** nodes, **Generator** and **Faust** nodes, and the
+Loop** toggle: **Source** nodes, **Generator**, **Faust** and **Csound** nodes, and the
 **Output**. Processing nodes (effects, PVOC) have no transport of their own —
 to hear an effect, route it to an Output and render.
 
@@ -351,6 +352,49 @@ you no longer need. It disappears again once the store is back under 100 MB.
 
 In the **plugin** none of this applies: source audio is saved into the DAW's own
 project state, so it travels with the project.
+
+## Sub-patchers
+
+A **sub-patcher** packs a network of windows into a single window, so a crowded
+patch can be tidied into parts and a chain you use often travels as one unit.
+
+- **Edit ▸ Encapsulate** (**⌘G** / **Ctrl+G**) puts the selected windows inside a
+  new Sub-patcher. Cables between the chosen windows go inside with them, and
+  every cable that crossed the edge of the selection now runs through a socket on
+  the Sub-patcher. The windows themselves move in unchanged: rendered sounds,
+  compiled Faust and Csound code and their settings all come with them.
+- **Edit ▸ De-encapsulate** (**⌘⇧G** / **Ctrl+Shift+G**) does the reverse. The
+  contents come back out where the Sub-patcher stood, and its cables join up again.
+- Each is one step of **Edit ▸ Undo**.
+
+A selection can't be encapsulated if it contains an **Output** window (the Output
+always stays on the main patch), or if a chain leaves the selection and comes
+back into it. Packing a chain like that into one window would feed the window
+back into itself, so the message names the window to add or leave out.
+
+The Sub-patcher window shows a small **picture of what's inside**. To go in,
+**double-click** the picture (or press **Open ▸**). The windows inside are fully
+editable, and a sub-patcher can hold further sub-patchers. A bar at the top left
+shows where you are, e.g. **Main ▸ Granular ▸ Echo**; click a name to go back up.
+You can also press **Esc** (once more if windows are selected) or right-click the empty desk and choose **Up to…**. Each level
+remembers its own zoom and scroll.
+
+Inside, **Inlet** and **Outlet** windows are the Sub-patcher's sockets. Each one
+carries one kind of signal (audio, spectral, bank or breakpoint), chosen when you
+add it: right-click the empty desk ▸ **Add inlet** / **Add outlet**, or search
+for "inlet" in the quick-add palette. The sockets on the Sub-patcher window run
+in the inlets' and outlets' top-to-bottom order, and **renaming** an inlet or
+outlet names its socket. Deleting one drops its socket and any cable on it.
+
+- Several sounds cabled into one **audio** socket mix together, as on any audio
+  input.
+- A **breakpoint** socket carries an envelope in: cable a Breakpoint window on
+  the outside into it, and its inlet on the inside into any parameter's ○ input.
+- An inlet with nothing cabled to it on the outside carries nothing.
+
+Sub-patchers save inside `.cdp` files and share links, and copy, paste and
+duplicate like any other window. A patch with sub-patchers opened in an older
+cdp-web loads without them.
 
 ## The minimap
 

@@ -16,6 +16,7 @@
 import { cpSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { vendorCsound } from './vendor-csound.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const nodeModules = join(root, 'node_modules');
@@ -60,5 +61,8 @@ for (const [pkg, subs] of SPECS) {
   }
   console.log(`✓ vendored ${pkg}`);
 }
+
+// csound-wasm isn't an npm package — fetched from a pinned GitHub commit.
+await vendorCsound();
 
 console.log('Done. Commit ./vendor so CI can deploy the engine.');

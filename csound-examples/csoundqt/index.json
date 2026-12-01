@@ -1,0 +1,573 @@
+{
+ "collection": "csoundqt",
+ "title": "CsoundQt examples",
+ "license": "LGPL-2.1-or-later",
+ "presets": [
+  {
+   "id": "csoundqt/live-accordizer",
+   "label": "Live Accordizer",
+   "group": "Live Collection",
+   "kind": "effect",
+   "file": "live-accordizer.csd",
+   "source": "Live Collection/Live_Accordizer.csd",
+   "author": "joachim heintz",
+   "params": 10
+  },
+  {
+   "id": "csoundqt/live-delay-feedback",
+   "label": "Live Delay Feedback",
+   "group": "Live Collection",
+   "kind": "effect",
+   "file": "live-delay-feedback.csd",
+   "source": "Live Collection/Live_Delay_Feedback.csd",
+   "author": "joachim heintz",
+   "params": 8
+  },
+  {
+   "id": "csoundqt/live-rm-am",
+   "label": "Live RM AM",
+   "group": "Live Collection",
+   "kind": "effect",
+   "file": "live-rm-am.csd",
+   "source": "Live Collection/Live_RM_AM.csd",
+   "author": "joachim heintz",
+   "params": 7
+  },
+  {
+   "id": "csoundqt/harmonicadditivesynthesis1",
+   "label": "Harmonic Additive Synthesis1",
+   "group": "McCurdy Collection / AdditiveSynthesis",
+   "kind": "generator",
+   "file": "harmonicadditivesynthesis1.csd",
+   "source": "McCurdy Collection/AdditiveSynthesis/HarmonicAdditiveSynthesis1.csd",
+   "author": "Iain McCurdy",
+   "params": 14
+  },
+  {
+   "id": "csoundqt/harmonicadditivesynthesis2",
+   "label": "Harmonic Additive Synthesis2",
+   "group": "McCurdy Collection / AdditiveSynthesis",
+   "kind": "generator",
+   "file": "harmonicadditivesynthesis2.csd",
+   "source": "McCurdy Collection/AdditiveSynthesis/HarmonicAdditiveSynthesis2.csd",
+   "author": "Iain McCurdy",
+   "params": 44
+  },
+  {
+   "id": "csoundqt/inharmonicadditivesynthesis",
+   "label": "Inharmonic Additive Synthesis",
+   "group": "McCurdy Collection / AdditiveSynthesis",
+   "kind": "generator",
+   "file": "inharmonicadditivesynthesis.csd",
+   "source": "McCurdy Collection/AdditiveSynthesis/InharmonicAdditiveSynthesis.csd",
+   "author": "Iain McCurdy",
+   "params": 52
+  },
+  {
+   "id": "csoundqt/fof",
+   "label": "fof",
+   "group": "McCurdy Collection / GranularSynthesis",
+   "kind": "generator",
+   "file": "fof.csd",
+   "source": "McCurdy Collection/GranularSynthesis/fof.csd",
+   "author": "Iain McCurdy",
+   "params": 8
+  },
+  {
+   "id": "csoundqt/fof2",
+   "label": "fof2",
+   "group": "McCurdy Collection / GranularSynthesis",
+   "kind": "generator",
+   "file": "fof2.csd",
+   "source": "McCurdy Collection/GranularSynthesis/fof2.csd",
+   "author": "Iain McCurdy",
+   "params": 10
+  },
+  {
+   "id": "csoundqt/fofx6-mono",
+   "label": "fofx6 Mono",
+   "group": "McCurdy Collection / GranularSynthesis",
+   "kind": "generator",
+   "file": "fofx6-mono.csd",
+   "source": "McCurdy Collection/GranularSynthesis/fofx6_Mono.csd",
+   "author": "Iain McCurdy",
+   "params": 45,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/fofx6-poly",
+   "label": "fofx6 Poly",
+   "group": "McCurdy Collection / GranularSynthesis",
+   "kind": "generator",
+   "file": "fofx6-poly.csd",
+   "source": "McCurdy Collection/GranularSynthesis/fofx6_Poly.csd",
+   "author": "Iain McCurdy",
+   "params": 51
+  },
+  {
+   "id": "csoundqt/wavelets",
+   "label": "wavelets",
+   "group": "McCurdy Collection / GranularSynthesis",
+   "kind": "generator",
+   "file": "wavelets.csd",
+   "source": "McCurdy Collection/GranularSynthesis/wavelets.csd",
+   "author": "Iain McCurdy",
+   "params": 36
+  },
+  {
+   "id": "csoundqt/midikeyboardcontrolledpitchshifter",
+   "label": "MIDIKeyboard Controlled Pitch Shifter",
+   "group": "McCurdy Collection / LiveAudioIn",
+   "kind": "effect",
+   "file": "midikeyboardcontrolledpitchshifter.csd",
+   "source": "McCurdy Collection/LiveAudioIn/MIDIKeyboardControlledPitchShifter.csd",
+   "author": "Iain McCurdy",
+   "params": 7,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/pitch",
+   "label": "pitch",
+   "group": "McCurdy Collection / LiveAudioIn",
+   "kind": "effect",
+   "file": "pitch.csd",
+   "source": "McCurdy Collection/LiveAudioIn/pitch.csd",
+   "author": "Iain McCurdy",
+   "params": 12
+  },
+  {
+   "id": "csoundqt/pitchamdf",
+   "label": "pitchamdf",
+   "group": "McCurdy Collection / LiveAudioIn",
+   "kind": "effect",
+   "file": "pitchamdf.csd",
+   "source": "McCurdy Collection/LiveAudioIn/pitchamdf.csd",
+   "author": "Iain McCurdy",
+   "params": 4
+  },
+  {
+   "id": "csoundqt/bamboo",
+   "label": "bamboo",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "bamboo.csd",
+   "source": "McCurdy Collection/PhysicalModels/bamboo.csd",
+   "author": "Iain McCurdy",
+   "params": 8
+  },
+  {
+   "id": "csoundqt/cabasa",
+   "label": "cabasa",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "cabasa.csd",
+   "source": "McCurdy Collection/PhysicalModels/cabasa.csd",
+   "author": "Iain McCurdy",
+   "params": 5
+  },
+  {
+   "id": "csoundqt/crunch",
+   "label": "crunch",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "crunch.csd",
+   "source": "McCurdy Collection/PhysicalModels/crunch.csd",
+   "author": "Iain McCurdy",
+   "params": 5
+  },
+  {
+   "id": "csoundqt/dripwater",
+   "label": "dripwater",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "dripwater.csd",
+   "source": "McCurdy Collection/PhysicalModels/dripwater.csd",
+   "author": "Iain McCurdy",
+   "params": 9
+  },
+  {
+   "id": "csoundqt/guiro",
+   "label": "guiro",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "guiro.csd",
+   "source": "McCurdy Collection/PhysicalModels/guiro.csd",
+   "author": "Iain McCurdy",
+   "params": 7
+  },
+  {
+   "id": "csoundqt/sandpaper",
+   "label": "sandpaper",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "sandpaper.csd",
+   "source": "McCurdy Collection/PhysicalModels/sandpaper.csd",
+   "author": "Iain McCurdy",
+   "params": 5
+  },
+  {
+   "id": "csoundqt/sekere",
+   "label": "sekere",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "sekere.csd",
+   "source": "McCurdy Collection/PhysicalModels/sekere.csd",
+   "author": "Iain McCurdy",
+   "params": 5
+  },
+  {
+   "id": "csoundqt/shaker",
+   "label": "shaker",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "shaker.csd",
+   "source": "McCurdy Collection/PhysicalModels/shaker.csd",
+   "author": "Iain McCurdy",
+   "params": 7
+  },
+  {
+   "id": "csoundqt/sleighbells",
+   "label": "sleighbells",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "sleighbells.csd",
+   "source": "McCurdy Collection/PhysicalModels/sleighbells.csd",
+   "author": "Iain McCurdy",
+   "params": 8
+  },
+  {
+   "id": "csoundqt/stix",
+   "label": "stix",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "stix.csd",
+   "source": "McCurdy Collection/PhysicalModels/stix.csd",
+   "author": "Iain McCurdy",
+   "params": 5
+  },
+  {
+   "id": "csoundqt/tambourine",
+   "label": "tambourine",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "tambourine.csd",
+   "source": "McCurdy Collection/PhysicalModels/tambourine.csd",
+   "author": "Iain McCurdy",
+   "params": 8
+  },
+  {
+   "id": "csoundqt/wgbow",
+   "label": "wgbow",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "wgbow.csd",
+   "source": "McCurdy Collection/PhysicalModels/wgbow.csd",
+   "author": "Iain McCurdy",
+   "params": 7,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/wgflute",
+   "label": "wgflute",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "wgflute.csd",
+   "source": "McCurdy Collection/PhysicalModels/wgflute.csd",
+   "author": "Iain McCurdy",
+   "params": 11,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/wgpluck2",
+   "label": "wgpluck2",
+   "group": "McCurdy Collection / PhysicalModels",
+   "kind": "generator",
+   "file": "wgpluck2.csd",
+   "source": "McCurdy Collection/PhysicalModels/wgpluck2.csd",
+   "author": "Iain McCurdy",
+   "params": 5,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/whitenoisepinknoise",
+   "label": "White Noise Pink Noise",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "whitenoisepinknoise.csd",
+   "source": "McCurdy Collection/SoundGenerators/WhiteNoisePinkNoise.csd",
+   "author": "Iain McCurdy",
+   "params": 3
+  },
+  {
+   "id": "csoundqt/buzz",
+   "label": "buzz",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "buzz.csd",
+   "source": "McCurdy Collection/SoundGenerators/buzz.csd",
+   "author": "Iain McCurdy",
+   "params": 3,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/gbuzz",
+   "label": "gbuzz",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "gbuzz.csd",
+   "source": "McCurdy Collection/SoundGenerators/gbuzz.csd",
+   "author": "Iain McCurdy",
+   "params": 5,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/hsboscil",
+   "label": "hsboscil",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "hsboscil.csd",
+   "source": "McCurdy Collection/SoundGenerators/hsboscil.csd",
+   "author": "Iain McCurdy",
+   "params": 8,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/mode",
+   "label": "mode",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "mode.csd",
+   "source": "McCurdy Collection/SoundGenerators/mode.csd",
+   "author": "Iain McCurdy",
+   "params": 87,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/vco",
+   "label": "vco",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "vco.csd",
+   "source": "McCurdy Collection/SoundGenerators/vco.csd",
+   "author": "Iain McCurdy",
+   "params": 7,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/vco2",
+   "label": "vco2",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "vco2.csd",
+   "source": "McCurdy Collection/SoundGenerators/vco2.csd",
+   "author": "Iain McCurdy",
+   "params": 9,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/vco-with-pwm-lfo-and-lpf",
+   "label": "vco with PWM LFO and LPF",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "vco-with-pwm-lfo-and-lpf.csd",
+   "source": "McCurdy Collection/SoundGenerators/vco_with_PWM_LFO_and_LPF.csd",
+   "author": "Iain McCurdy",
+   "params": 11,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/wterrain",
+   "label": "wterrain",
+   "group": "McCurdy Collection / SoundGenerators",
+   "kind": "generator",
+   "file": "wterrain.csd",
+   "source": "McCurdy Collection/SoundGenerators/wterrain.csd",
+   "author": "Iain McCurdy",
+   "params": 35,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/1",
+   "label": "1",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "1.csd",
+   "source": "McCurdy Haikus/1.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/2",
+   "label": "2",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "2.csd",
+   "source": "McCurdy Haikus/2.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/3",
+   "label": "3",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "3.csd",
+   "source": "McCurdy Haikus/3.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/4",
+   "label": "4",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "4.csd",
+   "source": "McCurdy Haikus/4.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/5",
+   "label": "5",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "5.csd",
+   "source": "McCurdy Haikus/5.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/6",
+   "label": "6",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "6.csd",
+   "source": "McCurdy Haikus/6.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/7",
+   "label": "7",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "7.csd",
+   "source": "McCurdy Haikus/7.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/8",
+   "label": "8",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "8.csd",
+   "source": "McCurdy Haikus/8.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/9",
+   "label": "9",
+   "group": "McCurdy Haikus",
+   "kind": "generator",
+   "file": "9.csd",
+   "source": "McCurdy Haikus/9.csd",
+   "author": "Iain McCurdy",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/circle-map",
+   "label": "Circle Map",
+   "group": "Miscellaneous",
+   "kind": "generator",
+   "file": "circle-map.csd",
+   "source": "Miscellaneous/Circle_Map.csd",
+   "author": "Michael Gogins",
+   "params": 7
+  },
+  {
+   "id": "csoundqt/filter-lab",
+   "label": "Filter lab",
+   "group": "Miscellaneous",
+   "kind": "generator",
+   "file": "filter-lab.csd",
+   "source": "Miscellaneous/Filter_lab.csd",
+   "author": "after Udo Zölzer, DAFX (ch. 2)",
+   "params": 4
+  },
+  {
+   "id": "csoundqt/just-intonation",
+   "label": "Just Intonation",
+   "group": "Miscellaneous",
+   "kind": "generator",
+   "file": "just-intonation.csd",
+   "source": "Miscellaneous/Just_Intonation.csd",
+   "author": "unknown",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/noise-reduction",
+   "label": "Noise Reduction",
+   "group": "Miscellaneous",
+   "kind": "effect",
+   "file": "noise-reduction.csd",
+   "source": "Miscellaneous/Noise_Reduction.csd",
+   "author": "unknown",
+   "params": 3
+  },
+  {
+   "id": "csoundqt/banados-dew",
+   "label": "Banados Dew",
+   "group": "Music",
+   "kind": "generator",
+   "file": "banados-dew.csd",
+   "source": "Music/Banados Dew.csd",
+   "author": "Tom Banados Russell (ArrayShuffle UDO by Joachim Heintz)",
+   "params": 0
+  },
+  {
+   "id": "csoundqt/stockhausen-studie-ii",
+   "label": "Stockhausen Studie II",
+   "group": "Music",
+   "kind": "generator",
+   "file": "stockhausen-studie-ii.csd",
+   "source": "Music/Stockhausen Studie II.csd",
+   "author": "Joachim Heintz, after Karlheinz Stockhausen (Studie II, 1954)",
+   "params": 8
+  },
+  {
+   "id": "csoundqt/additive-synth",
+   "label": "Additive Synth",
+   "group": "Synths",
+   "kind": "generator",
+   "file": "additive-synth.csd",
+   "source": "Synths/Additive_Synth.csd",
+   "author": "unknown",
+   "params": 28,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/simple-fm-synth",
+   "label": "Simple FM Synth",
+   "group": "Synths",
+   "kind": "generator",
+   "file": "simple-fm-synth.csd",
+   "source": "Synths/Simple_FM_Synth.csd",
+   "author": "unknown",
+   "params": 13,
+   "midi": true
+  },
+  {
+   "id": "csoundqt/simple-subtractive",
+   "label": "Simple Subtractive",
+   "group": "Synths",
+   "kind": "generator",
+   "file": "simple-subtractive.csd",
+   "source": "Synths/Simple_Subtractive.csd",
+   "author": "unknown",
+   "params": 16,
+   "midi": true
+  }
+ ]
+}

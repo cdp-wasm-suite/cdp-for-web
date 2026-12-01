@@ -52,14 +52,16 @@ writeFileSync(join(out, 'CNAME'), 'cdp-web.app\n');
 // load alone only fetches what it touches (the 240-odd per-program .wasm
 // binaries, the Faust compiler and the manual all load on demand). Left out:
 // the Monaco editor (4 MB of many small files for one advanced feature — it is
-// runtime-cached the first time the code editor opens) and the demo rig.
+// runtime-cached the first time the code editor opens), the Csound engine (a
+// single 29 MB script for one advanced feature — likewise runtime-cached on
+// first use) and the demo rig.
 // The release version is stamped into sw.js so each deploy's worker differs
 // byte-wise from the last: the browser then re-runs its install and seeds any
 // files the release added. (See sw.js for why the cache *name* stays fixed.)
-const PRECACHE_ROOTS = ['src', 'img', 'fonts', 'audio', 'manual', 'recipes', 'node_modules'];
+const PRECACHE_ROOTS = ['src', 'img', 'fonts', 'audio', 'saf', 'manual', 'recipes', 'csound-examples', 'node_modules'];
 const PRECACHE_FILES = ['index.html', 'manifest.webmanifest', 'package.json', 'manual.json', 'sw.js'];
-const RUNTIME_EXT = new Set(['.js', '.mjs', '.wasm', '.json', '.html', '.css',
-  '.woff2', '.ttf', '.png', '.svg', '.ico', '.wav', '.webmanifest']);
+const RUNTIME_EXT = new Set(['.js', '.mjs', '.wasm', '.json', '.html', '.css', '.csd',
+  '.woff2', '.ttf', '.png', '.svg', '.ico', '.wav', '.safhrir', '.webmanifest']);
 const precache = ['./'];   // the shell as navigations request it
 const walk = (dir) => {
   for (const name of readdirSync(dir)) {
@@ -72,7 +74,7 @@ const walk = (dir) => {
 for (const name of PRECACHE_FILES) if (existsSync(join(out, name))) precache.push('./' + name);
 for (const name of PRECACHE_ROOTS) {
   if (name === 'node_modules') {
-    // Vendored engine packages only — everything but monaco-editor.
+    // Vendored engine packages only — everything but monaco-editor and csound-wasm.
     for (const pkg of ['cdp-wasm', '@grame/faustwasm', '@cdp-wasm-suite/cdp-sampler']) {
       const p = join(out, 'node_modules', pkg);
       if (existsSync(p)) walk(p);

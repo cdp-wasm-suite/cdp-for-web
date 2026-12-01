@@ -5,12 +5,12 @@
 import assert from 'node:assert/strict';
 import { TOOL_DEFS, NAME_MAX, DESC_MAX, PARAM_DESC_MAX } from '../src/core/webmcp-tools.js';
 
-const READ_TOOLS = new Set(['get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds', 'get_faust']);
+const READ_TOOLS = new Set(['get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds', 'get_faust', 'get_csound']);
 
 const EXPECTED_TOOLS = [
   'get_patch', 'describe_node', 'search_effects', 'describe_effect', 'list_sounds',
   'load_patch', 'add_node', 'connect', 'disconnect', 'delete_node', 'set_params',
-  'get_faust', 'set_faust', 'set_source', 'render', 'undo', 'set_spectral', 'arrange',
+  'get_faust', 'set_faust', 'get_csound', 'set_csound', 'set_source', 'render', 'undo', 'set_spectral', 'arrange',
 ];
 assert.equal(TOOL_DEFS.length, EXPECTED_TOOLS.length, `expected ${EXPECTED_TOOLS.length} tools`);
 
@@ -48,6 +48,10 @@ const setFaust = TOOL_DEFS.find((t) => t.name === 'set_faust');
 assert.ok(setFaust.inputSchema.properties.code, 'set_faust must accept source code');
 assert.ok(setFaust.inputSchema.properties.preset, 'set_faust must accept presets');
 assert.ok(setFaust.inputSchema.properties.compile, 'set_faust must trigger compilation');
+assert.ok(addNode.inputSchema.properties.type.enum.includes('csound'), 'add_node must expose the csound type');
+assert.deepEqual(addNode.inputSchema.properties.csoundKind.enum, ['generator', 'effect'], 'add_node must expose both Csound kinds');
+const setCsound = TOOL_DEFS.find((t) => t.name === 'set_csound');
+for (const k of ['code', 'preset', 'compile']) assert.ok(setCsound.inputSchema.properties[k], `set_csound must accept ${k}`);
 assert.ok(names.has('arrange'), 'arrange must be exposed');
 
 console.log(`webmcp tools: OK — ${TOOL_DEFS.length} definitions within budgets`);

@@ -31,18 +31,22 @@ export function sampleAt(pts, t) {
 export function extractParams(ui) {
   const addresses = {};
   const params = [];
-  const walk = (items) => (items || []).forEach((it) => {
-    if (it.items) return walk(it.items);
+  // Controls inside an hgroup/vgroup/tgroup carry its label as `group` (the
+  // node shows groups as collapsible sections); the outermost group is the
+  // DSP itself and doesn't count.
+  const walk = (items, group, depth) => (items || []).forEach((it) => {
+    if (it.items) return walk(it.items, depth > 0 ? it.label : group, depth + 1);
     if (!it.address) return;
     const name = it.address.split('/').pop();
     addresses[name] = it.address;
+    const g = group ? { group } : {};
     if (it.type === 'vslider' || it.type === 'hslider' || it.type === 'nentry') {
-      params.push({ name, label: it.label || name, min: +it.min, max: +it.max, default: +it.init, step: +it.step || 0.01, env: true });
+      params.push({ name, label: it.label || name, min: +it.min, max: +it.max, default: +it.init, step: +it.step || 0.01, env: true, ...g });
     } else if (it.type === 'button' || it.type === 'checkbox') {
-      params.push({ name, label: it.label || name, min: 0, max: 1, default: +it.init || 0, step: 1, env: true });
+      params.push({ name, label: it.label || name, min: 0, max: 1, default: +it.init || 0, step: 1, env: true, ...g });
     }
   });
-  walk(ui);
+  walk(ui, undefined, 0);
   return { addresses, params };
 }
 

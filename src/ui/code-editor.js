@@ -1,7 +1,8 @@
 // Code editor modal (Monaco). One shared popover (#codeEditorBox in
 // index.html) and one Monaco instance serve two kinds of session:
-//   - openCodeEditor: a Faust node's DSP source (compile, presets, audio
-//     preview strip), opened from the node's "Edit code…" button
+//   - openCodeEditor: a code node's source — Faust DSP or a Csound .csd —
+//     (compile, presets, audio preview strip), opened from the node's
+//     "Edit code…" button
 //   - openTextEditor: any plain-text widget (breakpoint tables, partials
 //     lists, generator data) — same editor, no compile/preview chrome;
 //     textEditButton() wires the little ✎ opener the widgets share
@@ -116,10 +117,15 @@ function loadMonaco() {
   }).catch((e) => { monacoP = null; throw e; }));
 }
 
-// ---- Faust language ---------------------------------------------------------
+// ---- Faust + Csound languages -----------------------------------------------
+
+// Languages whose sessions are code (symbol highlighting, compile markers) as
+// opposed to plain data tables.
+const CODE_LANGUAGES = new Set(['faust', 'csound']);
 
 function registerLanguages(monaco) {
   if (monaco.languages.getLanguages().some((l) => l.id === 'faust')) return;
+  registerCsound(monaco);
   // Plain numeric data (breakpoint tables, partials lists, generator $DATA):
   // just numbers + ';' comments picked out, everything else default ink.
   monaco.languages.register({ id: 'cdp-data' });
@@ -169,6 +175,57 @@ function registerLanguages(monaco) {
       block: [
         [/\*\//, 'comment', '@pop'],
         [/./, 'comment'],
+      ],
+    },
+  });
+}
+
+// Csound .csd / orchestra: the CSD section tags, control-flow and definition
+// keywords, header globals, $MACROs, strings, numbers and the three comment
+// styles. Opcodes are left as plain identifiers — there are ~1,500 of them.
+function registerCsound(monaco) {
+  monaco.languages.register({ id: 'csound' });
+  monaco.languages.setLanguageConfiguration('csound', {
+    comments: { lineComment: ';', blockComment: ['/*', '*/'] },
+    brackets: [['(', ')'], ['{', '}'], ['[', ']']],
+    autoClosingPairs: [
+      { open: '(', close: ')' }, { open: '{', close: '}' },
+      { open: '[', close: ']' }, { open: '"', close: '"' },
+    ],
+  });
+  monaco.languages.setMonarchTokensProvider('csound', {
+    keywords: [
+      'instr', 'endin', 'opcode', 'endop', 'if', 'then', 'ithen', 'kthen', 'else', 'elseif',
+      'endif', 'fi', 'while', 'until', 'do', 'od', 'goto', 'igoto', 'kgoto', 'tigoto',
+      'cggoto', 'cigoto', 'ckgoto', 'cngoto', 'loop_lt', 'loop_le', 'loop_gt', 'loop_ge',
+      'return', 'rireturn', 'reinit', 'rigoto', 'struct', 'void', 'xin', 'xout', 'setksmps',
+    ],
+    builtins: ['sr', 'kr', 'ksmps', 'nchnls', 'nchnls_i', '0dbfs', 'A4', 'p', 'seed'],
+    tokenizer: {
+      root: [
+        [/<\/?Cs[A-Za-z]+>/, 'keyword'],
+        [/;.*$/, 'comment'],
+        [/\/\/.*$/, 'comment'],
+        [/\/\*/, 'comment', '@block'],
+        [/"[^"]*"/, 'string'],
+        [/\{\{/, 'string', '@longstring'],
+        [/\$[A-Za-z_]\w*\.?/, 'type'],
+        [/#(define|undef|include|ifdef|ifndef|else|end)\b/, 'keyword'],
+        [/\bp\d+\b/, 'type'],
+        [/0dbfs\b/, 'type'],
+        [/\d+(\.\d*)?([eE][-+]?\d+)?/, 'number'],
+        [/\.\d+([eE][-+]?\d+)?/, 'number'],
+        [/[a-zA-Z_]\w*(:[a-zA-Z]\w*)?/, { cases: { '@keywords': 'keyword', '@builtins': 'type', '@default': 'identifier' } }],
+        [/[=+\-*\/%^<>!&|?#~]+/, 'operator'],
+        [/[,(){}\[\]]/, 'delimiter'],
+      ],
+      block: [
+        [/\*\//, 'comment', '@pop'],
+        [/./, 'comment'],
+      ],
+      longstring: [
+        [/\}\}/, 'string', '@pop'],
+        [/./, 'string'],
       ],
     },
   });
@@ -244,8 +301,10 @@ function wire() {
   window.addEventListener('themechange', () => { if (box().matches(':popover-open')) renderPreview(); });
   // Same preset list as the node window; the builder reads the live session so
   // one menu serves whichever node is being edited.
-  dropdown($('codeEditorPresets'), () =>
-    (session?.presets || []).map((p) => ({ label: p.label, action: () => session.onPreset(p) })));
+  // A session may bring its own menu builder (code devices with example
+  // libraries); otherwise its flat preset list.
+  dropdown($('codeEditorPresets'), () => session?.presetMenu?.()
+    || (session?.presets || []).map((p) => ({ label: p.label, action: () => session.onPreset(p) })));
   // The usual Edit menu, backed by Monaco's own commands. Paste goes through
   // the async clipboard API (Monaco's paste action can't reach the system
   // clipboard from a synthetic menu click); permission prompts are the
@@ -407,7 +466,7 @@ function ensureFallback() {
 
 // ---- public API -------------------------------------------------------------
 
-async function openSession({ id, title, code, language, wav = null, stale = false, transportWrap = null, params = [], presets = [], onPreset = null, preview = null, onChange, onCompile = null, onClose = null }) {
+async function openSession({ id, title, code, language, wav = null, stale = false, transportWrap = null, params = [], presets = [], presetMenu = null, onPreset = null, preview = null, onChange, onCompile = null, onClose = null }) {
   wire();
   session = null;   // no callbacks while we swap content in
   try {
@@ -420,8 +479,8 @@ async function openSession({ id, title, code, language, wav = null, stale = fals
     window.monaco.editor.setModelLanguage(editor.getModel(), language);
     // Repeated numeric values are the substance of BPF/partials/$DATA text, not
     // symbol references. Do not light up every matching 0 (or other selected
-    // value) in plain-data sessions; keep the useful code behaviour for Faust.
-    const isCode = language === 'faust';
+    // value) in plain-data sessions; keep the useful code behaviour for code.
+    const isCode = CODE_LANGUAGES.has(language);
     editor.updateOptions({
       occurrencesHighlight: isCode ? 'singleFile' : 'off',
       selectionHighlight: isCode,
@@ -433,7 +492,7 @@ async function openSession({ id, title, code, language, wav = null, stale = fals
   const displayCode = language === 'cdp-data' ? alignNumericColumns(code) : code;
   setValueQuiet(displayCode);
   setErrors(null);
-  session = { id, language, onChange, onCompile, presets, onPreset, onClose, preview };
+  session = { id, language, onChange, onCompile, presets, presetMenu, onPreset, onClose, preview };
   $('codeEditorTitle').textContent = title;
   $('codeEditorPresets').hidden = !presets.length || !onPreset;
   $('codeEditorCompile').hidden = !onCompile;
@@ -454,7 +513,8 @@ async function openSession({ id, title, code, language, wav = null, stale = fals
   else fallbackTA?.focus();
 }
 
-// Open the editor for a Faust node. `onChange(code)` fires on every keystroke;
+// Open the editor for a code node — `language` 'faust' (the default) or
+// 'csound'. `onChange(code)` fires on every keystroke;
 // `onCompile(opts)` is the node's recompile — the Compile button calls it
 // bare, Cmd/Ctrl+Enter with { play: true } to audition the result.
 // `wav`/`stale` seed the preview strip with the node's current audio;
@@ -495,7 +555,8 @@ export function setCodeEditorWav(id, wav) {
 }
 
 // Show/clear compile errors for a node. `msg` null/undefined clears. Faust
-// errors look like "dsp : 12 : ERROR : …" — the line number becomes a marker.
+// errors look like "dsp : 12 : ERROR : …", Csound's "… line 12, columns 3-9"
+// or "… line 12:" — the line number becomes a marker.
 export function setCodeEditorErrors(id, msg) {
   if (session?.id !== id) return;
   setErrors(msg);
@@ -508,14 +569,15 @@ function setErrors(msg) {
   if (!editor) return;
   const monaco = window.monaco;
   const model = editor.getModel();
-  if (!msg) { monaco.editor.setModelMarkers(model, 'faust', []); return; }
-  // Only compiler messages carry a "dsp : <line> :" position; render/runtime
-  // errors (no input connected, empty source…) show in the strip alone rather
-  // than pinning a misleading marker to line 1.
-  const m = msg.match(/:\s*(\d+)\s*:/);
-  if (!m) { monaco.editor.setModelMarkers(model, 'faust', []); return; }
+  if (!msg) { monaco.editor.setModelMarkers(model, 'code', []); return; }
+  // Only compiler messages carry a position ("dsp : <line> :" for Faust,
+  // "line <n>" for Csound); render/runtime errors (no input connected, empty
+  // source…) show in the strip alone rather than pinning a misleading marker
+  // to line 1.
+  const m = session?.language === 'csound' ? msg.match(/\bline\s+(\d+)/i) : msg.match(/:\s*(\d+)\s*:/);
+  if (!m) { monaco.editor.setModelMarkers(model, 'code', []); return; }
   const line = Math.min(parseInt(m[1], 10), model.getLineCount());
-  monaco.editor.setModelMarkers(model, 'faust', [{
+  monaco.editor.setModelMarkers(model, 'code', [{
     startLineNumber: line, startColumn: 1,
     endLineNumber: line, endColumn: model.getLineMaxColumn(line),
     severity: monaco.MarkerSeverity.Error,

@@ -327,6 +327,7 @@ function recipeFlow(r) {
       : n.type === 'output' ? 'Output'
       : n.type === 'source' ? (n.source?.name ? `${n.source.name}.wav` : 'Source (file)')
       : n.type === 'faust' ? `Faust ${n.faust?.kind || ''}`.trim()
+      : n.type === 'csound' ? `Csound ${n.csound?.kind || ''}`.trim()
       : n.type === 'pick' ? 'Pick'
       : n.type === 'gather' ? 'Gather'
       : n.type;
@@ -505,6 +506,8 @@ if (has('sharing')) nav.push({ title: null, pages: [entry('sharing', 'Saving & s
 if (guideSlugs.length) nav.push({ title: 'Guide', pages: guideSlugs.map((s) => entry(s)) });
 if (has('recipes')) nav.push({ title: 'Recipes', pages: [entry('recipes', 'Recipes')] });
 if (has('faust')) nav.push({ title: 'Faust', pages: [entry('faust')] });
+if (has('csound')) nav.push({ title: 'Csound', pages: [entry('csound')] });
+if (has('spatial')) nav.push({ title: 'Spatial audio', pages: [entry('spatial')] });
 if (has('pwa')) nav.push({ title: 'Web App', pages: [entry('pwa')] });
 const hostPages = [];
 if (has('extension')) hostPages.push(entry('extension', 'Extension'));

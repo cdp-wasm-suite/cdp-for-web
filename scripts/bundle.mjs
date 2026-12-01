@@ -41,7 +41,16 @@ const ROOT_DENY = new Set(['serve.mjs', 'package.json', 'package-lock.json', 'pa
 //   - audio/ : the bundled CDP demo sounds that the "Sound files" recipes (and
 //     the additive/inharmonic synthesis recipes) fetch via `audio/<name>.wav`.
 //   - img/   : logo/banner images referenced by index.html (./img/…).
-const ASSET_DIRS = ['fonts', 'audio', 'src', 'img'];
+//   - saf/   : the lazily loaded SAF spatial-audio wasm + default HRIR set
+//     (src/dsp/spatial.js).
+const ASSET_DIRS = ['fonts', 'audio', 'src', 'img', 'saf', 'csound-examples/csoundqt'];
+// Csound example presets (scripts/port-csound-examples.mjs). The CsoundQt set
+// is LGPL-2.1 and always ships. The Cabbage set is CC BY-NC-SA 4.0 —
+// NON-COMMERCIAL — and outside the EXCEPTIONS.md grants, so this package (which
+// the plugin and extension embed) leaves it out unless explicitly asked:
+//   node scripts/bundle.mjs --with-nc-examples
+// The app copes with a missing collection: its menu simply doesn't appear.
+if (process.argv.includes('--with-nc-examples')) ASSET_DIRS.push('csound-examples/cabbage');
 
 // Engine subset — only what the app loads at runtime.
 //   - cdp-wasm src/ + wasm/ : the engine loader finds its .wasm assets via
@@ -51,6 +60,11 @@ const ASSET_DIRS = ['fonts', 'audio', 'src', 'img'];
 //     libfaust). It loads lazily via a guarded dynamic import (faust.js), so
 //     dropping it from this list just makes Faust features fail gracefully —
 //     but for now every consumer ships it.
+//   - csound-wasm           : Csound 7 for the Csound devices (~29 MB, one
+//     self-contained script; loads lazily in a worker, so dropping it makes
+//     Csound features fail gracefully, like Faust). Vendored by
+//     vendor-csound.mjs — it has no node_modules/ copy, so it always comes
+//     from ./vendor.
 //   - monaco-editor min/vs  : the Faust code editor (AMD build, loaded lazily
 //     by code-editor.js). Editor core + base/worker only; basic-languages and
 //     the language services are never loaded.
@@ -64,6 +78,9 @@ const PKG_INCLUDE = [
   '@cdp-wasm-suite/cdp-sampler/package.json',
   '@grame/faustwasm/dist/esm-bundle',
   '@grame/faustwasm/package.json',
+  'csound-wasm/CsoundAudioProcessor.js',
+  'csound-wasm/copyright.txt',
+  'csound-wasm/package.json',
   'monaco-editor/min/vs/loader.js',
   'monaco-editor/min/vs/editor',
   'monaco-editor/min/vs/base',

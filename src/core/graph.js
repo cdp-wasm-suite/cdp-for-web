@@ -10,6 +10,8 @@
 import { EFFECTS, applyEffect, buildArgs, paramRange, programsFor, conformChannels, conformRate, decodeAudio, encodeWav, GENERATORS, genById, applyGenerator, pvocAnalArgs } from 'cdp-wasm';
 import { log, wavDuration, parseBrk, axisFlags } from '../ui/ui.js';
 import { renderFaust } from '../dsp/faust.js';
+import { renderCsound } from '../dsp/csound.js';
+import { renderBinauralPannerWav, renderHoaBinauralSadWav, renderHoaDecodeSadWav, renderHoaEncodeGestureWav, renderHoaRotateGestureWav, renderVbapGestureWav, SPATIAL_POSITION_PARAMS, SPATIAL_ROTATION_PARAMS, SPATIAL_ROOM_PARAMS, renderRoomWav, renderConvolutionWav } from '../dsp/spatial.js';
 // Synthesis generators now live in the package (single source of truth); re-export
 // so the patcher can keep importing them from here.
 export { GENERATORS, genById, applyGenerator };
@@ -90,22 +92,35 @@ const envParam = (node, p) => (p && node.state?.unlocked
 export const byId = Object.fromEntries(EFFECTS.map((e) => [e.id, e]));
 
 // ---- model helpers ----------------------------------------------------------
-// node = { id, type:'source'|'transform'|'rawTransform'|'pvocAnalyse'|'pvocResynth'|'output'|'log'|'pick'|'gather',
-//          x, y, source?:{kind,wav}, effectId?, state?:{values,envs}, raw?:{program,args,data},
-//          inPorts:[{name,kind,accepts?}], outPort:{name,kind}|null }
+// node = { id, type:'source'|'transform'|'rawTransform'|'pvocAnalyse'|'pvocResynth'|'output'|'log'|'pick'|'gather'
+//                   |'subpatch'|'inlet'|'outlet',
+//          x, y, parent?, source?:{kind,wav}, effectId?, state?:{values,envs}, raw?:{program,args,data},
+//          inPorts:[{name,kind,accepts?}], outPort:{name,kind}|null, outPorts?:[{name,kind}] }
 // edge = { id, from:{node,port}, to:{node,port}, kind }
 // Port kinds: 'audio' | 'spectral' | 'breakpoint' | 'bank' (a set of sounds —
 // {outputs:[wav bytes], names:[string]} — from a multi-output effect or Gather).
 // Audio inputs accept any number of cables; the runner sums them implicitly at
 // unity gain (see mixAudio). Other kinds are one cable per input.
+//
+// Sub-patchers: the patch stays one flat graph at run time. A node's `parent` is
+// the id of the 'subpatch' node it lives in (null/undefined at the top level),
+// and cables only ever join nodes with the same parent. A sub-patcher's ports
+// come from the 'inlet' / 'outlet' nodes inside it, matched by io.name: its
+// input port `in1` is read by the inlet whose io.name is 'in1', and its output
+// port `out2` is whatever reaches the outlet whose io.name is 'out2'. A
+// sub-patcher is the one node with several outputs (outPorts).
 
 export const inEdge = (patch, nodeId, port) =>
   patch.edges.find((e) => e.to.node === nodeId && e.to.port === port);
 export const inEdges = (patch, nodeId, port) =>
   patch.edges.filter((e) => e.to.node === nodeId && e.to.port === port);
 
+// Every output port of a node: a sub-patcher's several, else the single outPort.
+export const outPortsOf = (node) => node.outPorts || (node.outPort ? [node.outPort] : []);
+
 export const portKind = (node, portName) => {
-  if (node.outPort && node.outPort.name === portName) return node.outPort.kind;
+  const o = outPortsOf(node).find((x) => x.name === portName);
+  if (o) return o.kind;
   let p = (node.inPorts || []).find((x) => x.name === portName);
   if (!p) p = (node.paramPorts || []).find((x) => x.name === portName); // breakpoint→param ports
   return p ? p.kind : null;
@@ -228,6 +243,7 @@ export function validateConnection(patch, from, to) {
   if (from.node === to.node) return { ok: false, reason: 'same window' };
   const fn = patch.nodes.get(from.node), tn = patch.nodes.get(to.node);
   if (!fn || !tn) return { ok: false, reason: 'missing node' };
+  if ((fn.parent ?? null) !== (tn.parent ?? null)) return { ok: false, reason: 'the windows are in different sub-patchers' };
   const fk = portKind(fn, from.port), tk = portKind(tn, to.port);
   if (!fk || !tk) return { ok: false, reason: 'missing port' };
   if (!portAccepts(tn, to.port, fk)) return { ok: false, reason: `type mismatch (${fk} → ${tk})` };
@@ -258,33 +274,60 @@ export class GraphRunner {
   // (validateConnection rejects cycles), so no cycle guard is needed here.
   // Returns the node result: {kind:'audio', bytes, dur} or
   // {kind:'bank', outputs:[Uint8Array], names:[string]} — callers branch on kind.
-  async run(patch, outputId) {
-    return this._resolve(patch, outputId, new Map());
+  async run(patch, outputId, port) {
+    const n = patch.nodes.get(outputId);
+    return this._resolve(patch, outputId, new Map(), port ?? (n ? outPortsOf(n)[0]?.name : undefined));
   }
 
-  _resolve(patch, id, memo) {
-    if (memo.has(id)) return memo.get(id);
-    const pr = this._exec(patch, id, memo);
-    memo.set(id, pr);
-    if (this.onNode) pr.then((r) => this.onNode(id, r)).catch(() => {});   // notify on success; errors surface via run()
+  // `port` names which output is wanted. Only a sub-patcher has several, so only
+  // its results are memoised per port (two outlets are two different signals);
+  // every other node is memoised once whichever port is asked for.
+  _resolve(patch, id, memo, port) {
+    const node = patch.nodes.get(id);
+    if (node?.type === 'subpatch' && port == null) port = outPortsOf(node)[0]?.name;   // no port named: its first output
+    const key = node?.type === 'subpatch' ? `${id}:${port}` : id;
+    if (memo.has(key)) return memo.get(key);
+    const pr = this._exec(patch, id, memo, port);
+    memo.set(key, pr);
+    if (this.onNode) pr.then((r) => this.onNode(id, r, port)).catch(() => {});   // notify on success; errors surface via run()
     return pr;
   }
 
-  async _exec(patch, id, memo) {
+  // Everything cabled into one input of `node`, resolved: null when nothing is
+  // (or nothing that produced a result — an unconnected sub-patcher inlet
+  // resolves to null), the one result, or the implicit mix of several audio cables.
+  async _input(patch, node, port, memo) {
+    const list = inEdges(patch, node.id, port);
+    if (!list.length) return null;
+    const results = (await Promise.all(list.map((e) => this._resolve(patch, e.from.node, memo, e.from.port)))).filter((r) => r != null);
+    if (!results.length) return null;
+    if (results.length === 1) return results[0];
+    // Several cables on one audio input → implicit unity-gain mix.
+    if (results.some((r) => r.kind !== 'audio'))
+      throw new Error('only audio inputs can take several cables');
+    log(`mix: ${results.length} sounds at ${node.type === 'transform' ? (byId[node.effectId]?.label || node.type) : node.type} · ${port}`);
+    return mixAudio(results);
+  }
+
+  async _exec(patch, id, memo, port) {
     const node = patch.nodes.get(id);
     if (!node) throw new Error('missing node ' + id);
-    const get = async (port) => {
-      const list = inEdges(patch, id, port);
-      if (!list.length) return null;
-      const results = await Promise.all(list.map((e) => this._resolve(patch, e.from.node, memo)));
-      if (results.length === 1) return results[0];
-      // Several cables on one audio input → implicit unity-gain mix.
-      if (results.some((r) => !r || r.kind !== 'audio'))
-        throw new Error('only audio inputs can take several cables');
-      log(`mix: ${results.length} sounds at ${node.type === 'transform' ? (byId[node.effectId]?.label || node.type) : node.type} · ${port}`);
-      return mixAudio(results);
-    };
+    const get = (p) => this._input(patch, node, p, memo);
     switch (node.type) {
+      case 'subpatch': {
+        // The output named `port` is whatever reaches the outlet of that name.
+        let outlet = null;
+        for (const c of patch.nodes.values()) if (c.parent === id && c.type === 'outlet' && c.io?.name === port) { outlet = c; break; }
+        if (!outlet) throw new Error(`sub-patcher ${node.name || id} has no output '${port}'`);
+        return this._resolve(patch, outlet.id, memo);
+      }
+      case 'outlet': return get('in');
+      case 'inlet': {
+        // Reads the parent sub-patcher's matching input — so several audio cables
+        // into a sub-patcher input are summed there, as on any audio input.
+        const parent = node.parent != null ? patch.nodes.get(node.parent) : null;
+        return parent ? this._input(patch, parent, node.io?.name, memo) : null;
+      }
       case 'source':
         // Right after a reload the audio may still be arriving (store lookup,
         // URL fetch, file decode) — n.loading is that fill in flight. Wait for
@@ -359,10 +402,20 @@ export class GraphRunner {
         return { kind: 'bank', outputs, names };
       }
       case 'rawTransform': return this._raw(node, await get('in'), await get('in2'));
-      case 'faust': {
-        // I/O is whatever the compiled DSP declares: with no audio inputs it's a
-        // generator (renders `dur`); otherwise an effect. A DSP may declare several
-        // separate input cables (cdp_inputs) — gather them all in port order.
+      case 'spatialBinauralPanner': return this._spatialBinauralPanner(patch, node, await get('in'), memo);
+      case 'spatialVbap': return this._spatialVbap(patch, node, await get('in'), memo);
+      case 'spatialHoaEncode': return this._spatialHoaEncode(patch, node, await get('in'), memo);
+      case 'spatialHoaRotate': return this._spatialHoaRotate(patch, node, await get('in'), memo);
+      case 'spatialHoaBinaural': return this._spatialHoaBinaural(node, await get('in'));
+      case 'spatialHoaDecode': return this._spatialHoaDecode(node, await get('in'));
+      case 'spatialRoom': return this._spatialRoom(patch, node, await get('in'), memo);
+      case 'spatialConvolver': return this._spatialConvolver(node, await get('in'), await get('ir'));
+      case 'faust':
+      case 'csound': {
+        // I/O is whatever the compiled code declares: with no audio inputs it's a
+        // generator (renders `dur`); otherwise an effect. The code may declare
+        // several separate input cables (Faust's cdp_inputs, Csound's "inN.wav")
+        // — gather them all in port order.
         const ins = [];
         for (const p of node.inPorts || []) {
           const r = await get(p.name);
@@ -371,10 +424,11 @@ export class GraphRunner {
         const dur = Number(node.state?.values?.dur) || 3;
         const refDur = (ins[0] && ins[0].dur) || dur;   // scale time-normalised envelopes
         const mod = await this._faustEnvs(patch, node, { params: node.params || [] }, refDur, memo);
-        log(`faust: ${node.faustKind || 'dsp'}`);
+        log(`${node.type}: ${node.codeKind || node.faustKind || 'dsp'}`);
         // sampleRate only applies when there are no inputs (generator); for an
-        // effect renderFaust adopts the input file's rate and ignores this.
-        const wav = await renderFaust({ code: node.code, values: node.state?.values || {}, mod, dur, inputWavs: ins.map((i) => i.bytes), sampleRate: this.sampleRate });
+        // effect the renderer adopts the input file's rate and ignores this.
+        const render = node.type === 'csound' ? renderCsound : renderFaust;
+        const wav = await render({ code: node.code, values: node.state?.values || {}, mod, dur, inputWavs: ins.map((i) => i.bytes), sampleRate: this.sampleRate });
         return { kind: 'audio', bytes: wav, dur: wavDuration(wav) };
       }
       default: throw new Error('cannot run node type ' + node.type);
@@ -388,7 +442,7 @@ export class GraphRunner {
     for (const port of node.paramPorts || []) {
       const e = inEdge(patch, node.id, port.name);
       if (!e) continue;
-      const r = await this._resolve(patch, e.from.node, memo);
+      const r = await this._resolve(patch, e.from.node, memo, e.from.port);
       if (!r || r.kind !== 'breakpoint') continue;
       const name = port.name.slice('param:'.length);
       const p = (eff.params || []).find((q) => q.name === name);
@@ -397,9 +451,10 @@ export class GraphRunner {
     return out;
   }
 
-  // Resolve a Faust node's envelopes to {paramName: [[tSec,value],…]} (real units),
-  // combining inline state.envs with breakpoint windows cabled to its param ports
-  // (cabled wins, matching the CDP path). renderFaust samples these per block.
+  // Resolve a code (Faust/Csound) node's envelopes to {paramName: [[tSec,value],…]}
+  // (real units), combining inline state.envs with breakpoint windows cabled to its
+  // param ports (cabled wins, matching the CDP path). The renderers sample these
+  // per block (Faust) / per k-cycle (Csound).
   async _faustEnvs(patch, node, spec, dur, memo) {
     const out = {};
     for (const [k, e] of Object.entries(node.state?.envs || {})) {
@@ -410,7 +465,7 @@ export class GraphRunner {
     for (const port of node.paramPorts || []) {
       const ed = inEdge(patch, node.id, port.name);
       if (!ed) continue;
-      const r = await this._resolve(patch, ed.from.node, memo);
+      const r = await this._resolve(patch, ed.from.node, memo, ed.from.port);
       if (!r || r.kind !== 'breakpoint') continue;
       const name = port.name.slice('param:'.length);
       const p = (spec.params || []).find((q) => q.name === name);
@@ -488,6 +543,121 @@ export class GraphRunner {
     const out = res.outputs['/out.ana'];
     if (!out) throw new Error(`${eff.label} produced no output (exit ${res.exitCode}).\n${res.stderr || res.stdout}`.trim());
     return { kind: 'spectral', bytes: out, dur: inp.dur };
+  }
+
+  async _spatialVbap(patch, node, inp, memo) {
+    if (!inp || !inp.bytes) throw new Error('VBAP: connect an audio source to its input');
+    const s = node.spatial || {};
+    const automation = await this._faustEnvs(patch, node, { params: SPATIAL_POSITION_PARAMS }, inp.dur || 1, memo);
+    log('spatial: VBAP panner');
+    const bytes = await renderVbapGestureWav(inp.bytes, {
+      layout: s.layout || 'stereo',
+      speakerText: s.speakerText,
+      dimension: Number(s.dimension ?? 0),
+      azimuth: Number(node.state?.values?.azimuth ?? 0),
+      elevation: Number(node.state?.values?.elevation ?? 0),
+      automation,
+      updateIntervalMs: Number(s.updateIntervalMs ?? 10),
+    });
+    return { kind: 'audio', bytes, dur: inp.dur };
+  }
+
+  async _spatialBinauralPanner(patch, node, inp, memo) {
+    if (!inp || !inp.bytes) throw new Error('Binaural Panner: connect an audio source to its input');
+    const s = node.spatial || {};
+    const automation = await this._faustEnvs(patch, node, { params: SPATIAL_POSITION_PARAMS }, inp.dur || 1, memo);
+    log('spatial: binaural panner');
+    const bytes = await renderBinauralPannerWav(inp.bytes, {
+      hrirUrl: s.hrirUrl,
+      azimuth: Number(node.state?.values?.azimuth ?? 0),
+      elevation: Number(node.state?.values?.elevation ?? 0),
+      automation,
+      updateIntervalMs: s.updateIntervalMs == null ? undefined : Number(s.updateIntervalMs),
+    });
+    return { kind: 'audio', bytes, dur: wavDuration(bytes) };
+  }
+
+  async _spatialHoaEncode(patch, node, inp, memo) {
+    if (!inp || !inp.bytes) throw new Error('HOA Encode: connect an audio source to its input');
+    const s = node.spatial || {};
+    const automation = await this._faustEnvs(patch, node, { params: SPATIAL_POSITION_PARAMS }, inp.dur || 1, memo);
+    log('spatial: HOA encode');
+    const bytes = await renderHoaEncodeGestureWav(inp.bytes, {
+      order: Number(s.order ?? 1),
+      norm: Number(s.norm ?? 1),
+      azimuth: Number(node.state?.values?.azimuth ?? 0),
+      elevation: Number(node.state?.values?.elevation ?? 0),
+      automation,
+    });
+    return { kind: 'audio', bytes, dur: inp.dur };
+  }
+
+  async _spatialRoom(patch, node, inp, memo) {
+    if (!inp || !inp.bytes) throw new Error('Room: connect an audio source to its input');
+    const s = node.spatial || {};
+    const v = node.state?.values || {};
+    const automation = await this._faustEnvs(patch, node, { params: SPATIAL_ROOM_PARAMS }, inp.dur || 1, memo);
+    log('spatial: room simulation');
+    const res = await renderRoomWav(inp.bytes, {
+      dims: [s.length, s.width, s.height], material: s.material,
+      listener: [s.listenerX, s.listenerY, s.listenerZ],
+      srcX: v.srcX, srcY: v.srcY, srcZ: v.srcZ, automation,
+      order: Number(s.order ?? 1), norm: Number(s.norm ?? 1), irTime: Number(s.irTime ?? 0.5),
+    });
+    if (res.irTime < res.requestedIrTime - 1e-3)
+      log(`room: reverb tail shortened to ${res.irTime.toFixed(2)} s (memory limit for this room size and HOA order; a bigger room or lower order allows more)`);
+    if (res.moving) log('room: moving source — early reflections follow it, the late tail is from its average position');
+    return { kind: 'audio', bytes: res.wav, dur: wavDuration(res.wav) };
+  }
+
+  async _spatialConvolver(node, inp, ir) {
+    if (!inp || !inp.bytes) throw new Error('Convolver: connect an audio source to its input');
+    if (!ir || !ir.bytes) throw new Error('Convolver: connect an impulse response to its IR input');
+    const s = node.spatial || {};
+    const res = await renderConvolutionWav(inp.bytes, ir.bytes, { wet: Number(s.wet ?? 1), dry: Number(s.dry ?? 0), normalise: s.normalise !== 0 });
+    log(`convolve: ${res.routing.label}${res.resampled ? ' (IR resampled to the input rate)' : ''}`);
+    return { kind: 'audio', bytes: res.wav, dur: wavDuration(res.wav) };
+  }
+
+  async _spatialHoaDecode(node, inp) {
+    if (!inp || !inp.bytes) throw new Error('HOA Decode: connect an HOA source to its input');
+    const s = node.spatial || {};
+    log('spatial: HOA decode SAD');
+    const bytes = await renderHoaDecodeSadWav(inp.bytes, {
+      layout: s.layout || 'stereo',
+      speakerText: s.speakerText,
+      order: s.order,
+      norm: Number(s.norm ?? 1),
+    });
+    return { kind: 'audio', bytes, dur: inp.dur };
+  }
+
+  async _spatialHoaRotate(patch, node, inp, memo) {
+    if (!inp || !inp.bytes) throw new Error('HOA Rotate: connect an HOA source to its input');
+    const s = node.spatial || {};
+    const automation = await this._faustEnvs(patch, node, { params: SPATIAL_ROTATION_PARAMS }, inp.dur || 1, memo);
+    log('spatial: HOA rotate');
+    const bytes = await renderHoaRotateGestureWav(inp.bytes, {
+      order: s.order,
+      rollPitchYaw: Number(s.rollPitchYaw ?? 0),
+      yaw: Number(node.state?.values?.yaw ?? 0),
+      pitch: Number(node.state?.values?.pitch ?? 0),
+      roll: Number(node.state?.values?.roll ?? 0),
+      automation,
+    });
+    return { kind: 'audio', bytes, dur: inp.dur };
+  }
+
+  async _spatialHoaBinaural(node, inp) {
+    if (!inp || !inp.bytes) throw new Error('HOA Binaural: connect an HOA source to its input');
+    const s = node.spatial || {};
+    log('spatial: HOA binaural');
+    const bytes = await renderHoaBinauralSadWav(inp.bytes, {
+      order: s.order,
+      norm: Number(s.norm ?? 1),
+      hrirUrl: s.hrirUrl,
+    });
+    return { kind: 'audio', bytes, dur: wavDuration(bytes) };
   }
 
   // Raw CLI node: mirrors main.js runRaw using the node's program/args/data and the

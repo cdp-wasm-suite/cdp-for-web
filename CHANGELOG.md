@@ -5,6 +5,51 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-02
+
+### Added
+- **Csound devices.** A Csound generator (in Generate) and a Csound effect (in
+  Process) run Csound 7 in the browser and render your code to a sound file in
+  the patch, with the same cables, breakpoints and rendering as the CDP and
+  Faust nodes. `chn_k` channels become parameter rows with envelopes,
+  `;@note` lines play MIDI phrases, effects can take several inputs, and
+  compile errors mark their line in the editor. Drop a `.csd` or `.orc` onto
+  the desktop to open it as a device. The Presets menu adds ported CsoundQt
+  examples, and parameter rows fold into sections from `; @group` lines (and
+  Faust groups). The engine loads only when a Csound node is first used. See
+  the new Csound manual page.
+- **Spatial audio (SAF).** A new Spatial Audio Framework section in the Process
+  menu, built on Leo McCormack's SAF: binaural panning, VBAP loudspeaker
+  panning, ambisonic (HOA) encode, rotate, binaural and loudspeaker decode, a
+  shoebox room simulator (SAF Room) and a partitioned convolver (SAF Convolver)
+  whose impulse response is cabled into a second input. Directions and room
+  source positions are ordinary automatable parameters. SAF loads only when a
+  SAF node first renders; Options ▸ SAF spatial audio hides the nodes. See the
+  new Spatial audio manual page.
+- **Sub-patchers: a network of windows packed into one window.** Edit ▸
+  Encapsulate (⌘G) puts the selected windows inside a new Sub-patcher, and the
+  cables that crossed the selection's edge run through its sockets. Edit ▸
+  De-encapsulate (⌘⇧G) takes it apart again. The windows move in as they are,
+  so rendered previews and compiled Faust / Csound devices survive the trip.
+  Double-click a Sub-patcher (its window shows a picture of what's inside) to
+  edit inside it; a breadcrumb at the top left (or Esc) goes back up, and sub-patchers
+  nest. Inlet and Outlet windows inside carry audio, spectral, bank or
+  breakpoint signals and become the Sub-patcher's sockets. Sub-patchers save
+  nested in `.cdp` files and share links (still format v1; older builds skip
+  them), and undo and redo keep you on the level you were editing. At run time
+  the patch is still one flat graph, so a sub-patcher renders exactly what the
+  same windows render on the main patch.
+
+### Fixed
+- **Cables into a Faust or Csound device's extra inputs and parameter sockets
+  no longer vanish when a patch is reopened.** Those sockets only appear once
+  the device's code has compiled, and the cables used to be laid before that.
+  They now wait for the compile.
+- **Undo no longer loses the redo history in a patch with a stored Source.**
+  While a Source's audio was still coming back from the browser's store, its
+  file name was missing from the patch, so the state after an undo looked like
+  a new edit.
+
 ## [0.6.0] - 2026-11-28
 
 ### Changed

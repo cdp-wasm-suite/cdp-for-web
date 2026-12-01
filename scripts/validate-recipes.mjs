@@ -63,7 +63,8 @@ for (const recipe of RECIPES) {
   const name = recipe.metadata?.name || '(unnamed)';
   // Faust recipes compile their DSP with the in-browser Faust compiler (the
   // esm-bundle needs a browser); they can't render in this headless Node check.
-  if (recipe.nodes.some((n) => n.type === 'faust' || n.type === 'faustGenerator' || n.type === 'faustEffect')) {
+  // Csound recipes are covered by test-csound.mjs's engine run instead.
+  if (recipe.nodes.some((n) => n.type === 'faust' || n.type === 'faustGenerator' || n.type === 'faustEffect' || n.type === 'csound')) {
     console.log(`• ${name.padEnd(26)} skipped (Faust DSP compiles in-browser only)`);
     skip++; continue;
   }
